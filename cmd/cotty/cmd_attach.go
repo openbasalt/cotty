@@ -14,6 +14,7 @@ func init() {
 func runAttach(args []string) int {
 	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
 	insecure := fs.Bool("dev-insecure", false, "development only: accept a broker started with --dev-insecure (admission without a secret)")
+	fs.Usage = sessionUsage(fs, "cotty attach "+commands["attach"].usage)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

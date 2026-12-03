@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `cotty new --help` and `cotty attach --help` list the session keys
+  behind the `Ctrl-]` prefix.
 - `cotty agent` sums up home entries that resolve outside `$HOME` in one
   start note (how many, under which directory) instead of one line per
   entry; `--verbose` prints the per path lines.

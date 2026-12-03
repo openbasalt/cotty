@@ -138,6 +138,8 @@ Hotkeys: `Ctrl-]` then
 | ?   | help |
 | Ctrl-] | send a literal Ctrl-] |
 
+`cotty new --help` and `cotty attach --help` print the same list.
+
 ## Private mode
 
 `^] p` turns private mode on: agent input is refused with

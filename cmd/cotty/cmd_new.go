@@ -33,6 +33,7 @@ func runNew(args []string) int {
 	fs := flag.NewFlagSet("new", flag.ContinueOnError)
 	bf.Define(fs)
 	detached := fs.Bool("d", false, "start the session without attaching (prints the reattach code)")
+	fs.Usage = sessionUsage(fs, "cotty new "+commands["new"].usage)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

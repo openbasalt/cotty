@@ -131,7 +131,8 @@ cotty agent -- claude               # in another terminal: the agent, confined
 Inside the agent, the `cotty` MCP tools (`term_read`, `term_run`,
 `term_type`, `term_wait` and others) act on the shared session. Press
 `Ctrl-]` then `?` in the session for the hotkeys: take the keyboard,
-private mode, approve an agent command, show the reattach code, detach.
+private mode, approve an agent command, show the reattach code, detach
+(`cotty new --help` and `cotty attach --help` list them too).
 `cotty secrets add NAME` puts a value on the masking list by reference;
 the value is never printed.
 
