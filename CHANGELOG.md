@@ -30,6 +30,28 @@
   planted `commondir`. A `git init` you run yourself in the shared
   session while an agent runs is treated the same way; move it back, or
   use `--allow-git-init`.
+- Shell integration: the session's bash or zsh (the default shell, or a
+  lone `bash` or `zsh` after `--`) loads cotty's hooks, after your own
+  startup files as the shell reads them. They print OSC 133 marks (prompt,
+  command start, command executed, exit code) and keep command lines
+  typed in private mode out of the shell's history list and HISTFILE.
+  `COTTY_SHELL_INTEGRATION=0` turns it off. fish is not covered
+  (docs/broker.md, Shell integration; docs/security.md, Private mode and
+  shell history).
+- Private mode: the status line reads `PRIVATE: screen hidden, history
+  not covered` while the program in front is not the session's shell
+  with the integration (a nested shell, ssh, a REPL).
+- Private mode: the command typed after private mode ended, on the
+  prompt row drawn during it, no longer reads `[private]`: at an empty
+  prompt of the integrated shell the broker has the shell draw its prompt
+  again. The row taint itself stays (docs/security.md).
+- `term_run` returns as soon as a shell waits at its line editor again
+  after the command's output, which the broker reads from the PTY and
+  /proc (new `shell.line_editor` and `shell.marks` in the state,
+  `output_seq` in `type` and `wait` results). It used to wait for its
+  whole timeout without shell integration when the prompt did not match
+  its heuristic. OSC 133 marks only add the exit code.
+
 - Confirm policy: agent text may no longer hold any `!`. A `!` before a
   blank, `=` or `(` was allowed, and the editing keys agents keep turned
   it into a history reference afterwards (`echo ! `, Backspace, `-2`):

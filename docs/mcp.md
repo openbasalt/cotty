@@ -66,14 +66,23 @@ state:
 
 With shell integration (OSC 133 marks) the shell line shows whether the
 shell is at its prompt, the last command and its exit code. These marks
-are hints: any program can print them.
+are hints: any program can print them. cotty loads its own integration
+into the session's bash or zsh (broker.md, Shell integration).
 
 ### term_run
 
 `term_run` types the command with Enter and then waits until the shell is
-back: no output for `idle_ms` (default 500), the foreground process group
-is again the one that was in front when the command was typed, and, with
-shell integration, the shell is at its prompt. Statuses:
+back. With a broker that reports `shell.line_editor` (protocol.md section
+8) that means: a shell waits at its line editor again, which the broker
+reads from the PTY and /proc, after output that followed the command, and
+the output has been quiet for 150 ms (or `idle_ms`, when shorter). It
+returns as soon as the command ends, with or without shell integration;
+OSC 133 marks only add the exit code (reported when the marks moved since
+the command was typed). A nested shell counts too (a single process
+running a shell binary in front). With an older broker: no output for
+`idle_ms` (default 500), the foreground process group is again the one
+that was in front when the command was typed, and, with shell
+integration, the shell is at its prompt. Statuses:
 
 | status | meaning and what the model is told to do |
 | --- | --- |
@@ -90,13 +99,13 @@ the screen, from the row after the command line, without the final prompt
 (at most `max_lines`, default 200). If the screen was cleared or resized
 meanwhile, the whole text since the command is returned and says so.
 
-Without shell integration a silent program that waits for input (a
-`[y/N]` question) looks like a running command: `term_run` returns
-`running` at the timeout with the question on screen. Use a short
-`timeout_s` for commands that may ask something. A shell builtin that
-waits for input (`read x`) leaves the shell in front, so without shell
-integration `term_run` reports `done` only when the cursor sits at what
-looks like a fresh prompt: off the command line, nothing after the
+A silent program that waits for input (a `[y/N]` question) looks like a
+running command: `term_run` returns `running` at the timeout with the
+question on screen. Use a short `timeout_s` for commands that may ask
+something. A shell builtin that waits for input (`read x`) leaves the
+shell in front but not at its line editor; then, and with an older
+broker, without shell integration `term_run` reports `done` only when the
+cursor sits at what looks like a fresh prompt: off the command line, nothing after the
 cursor, and the text before it equal to the prompt seen before the
 command or ending in `$ # % > ❯ ➜ » λ`. Anything else (an empty line, a
 `Name: ` question) returns `running` at once, with a note that the

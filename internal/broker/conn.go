@@ -959,6 +959,9 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 		b.auditLocked(audit.Record{Event: audit.PrivateMode, Subject: c.subject(), Data: map[string]any{"on": a.On}})
 		b.bumpLocked()
 		b.mu.Unlock()
+		if !a.On {
+			go b.redrawAfterPrivate()
+		}
 		return nil, nil
 	case "confirm":
 		var a struct {
@@ -1257,8 +1260,9 @@ func (b *Broker) wait(c *conn, a proto.WaitArgs) (any, *proto.Error) {
 	result := func(matched bool, reason, match string) (any, *proto.Error) {
 		b.mu.Lock()
 		st := b.stateLocked()
+		seq := b.agentSeq
 		b.mu.Unlock()
-		return proto.WaitResult{Matched: matched, Reason: reason, Match: match, State: st}, nil
+		return proto.WaitResult{Matched: matched, Reason: reason, Match: match, State: st, OutputSeq: seq}, nil
 	}
 	for {
 		b.mu.Lock()

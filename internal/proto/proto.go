@@ -304,12 +304,24 @@ type Confirmation struct {
 	Mismatch bool `json:"mismatch,omitempty"`
 }
 
-// Shell is what OSC 133 shell integration marks tell (hints only).
+// Shell is what OSC 133 shell integration marks tell (hints only), plus
+// LineEditor, which the broker reads from the kernel.
 type Shell struct {
 	Integration bool   `json:"integration"`
 	AtPrompt    bool   `json:"at_prompt"`
 	LastCommand string `json:"last_command"`
 	ExitCode    *int   `json:"exit_code"`
+	// Marks counts the prompt start (A) and command finished (D) marks
+	// seen; it does not move while private mode is on. A hint, like the
+	// marks themselves.
+	Marks int64 `json:"marks"`
+	// LineEditor is true when a shell waits at its line editor: the
+	// foreground process group is the session's shell (or a single
+	// process running a shell binary) and the terminal is in the mode a
+	// line editor uses (not canonical, no echo). It comes from the PTY
+	// and /proc, not from what programs print. Nil from a broker that
+	// does not report it.
+	LineEditor *bool `json:"line_editor,omitempty"`
 }
 
 // State is the session state object (docs/protocol.md section 8).
@@ -381,6 +393,12 @@ type Status struct {
 	// RefusedAgents counts agent connections refused by
 	// --require-confined since the session started.
 	RefusedAgents int `json:"refused_agents"`
+	// HistoryCovered is true, while private mode is on, when the
+	// foreground job is the session's shell running cotty's shell
+	// integration, which keeps command lines typed in private mode out of
+	// its history. False otherwise: the status line then says that
+	// history is not covered.
+	HistoryCovered bool `json:"history_covered"`
 }
 
 // Cursor is a screen cursor.
@@ -416,6 +434,9 @@ type Since struct {
 type Sent struct {
 	Sent      int  `json:"sent"`
 	HeldEnter bool `json:"held_enter"`
+	// OutputSeq is the output counter agents see (WaitResult.OutputSeq)
+	// right before the input was written.
+	OutputSeq int64 `json:"output_seq"`
 }
 
 // WaitArgs are the wait args.
@@ -432,6 +453,10 @@ type WaitResult struct {
 	Reason  string `json:"reason"`
 	Match   string `json:"match,omitempty"`
 	State   State  `json:"state"`
+	// OutputSeq counts the output agents may see; it moves when an
+	// output event would be sent, never while private mode or secret
+	// input is on.
+	OutputSeq int64 `json:"output_seq"`
 }
 
 // Wait conditions.

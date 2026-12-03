@@ -1,0 +1,19 @@
+# cotty shell integration for zsh: the .zshenv of the ZDOTDIR the session
+# broker gives the shell. It gives ZDOTDIR back (zsh then reads your own
+# .zprofile, .zshrc and .zlogin from it), reads your own .zshenv, and in
+# an interactive shell loads the hooks (cotty.zsh next to this file).
+# See docs/broker.md, Shell integration.
+__cotty_dir=${ZDOTDIR-}
+if [[ -n ${COTTY_ZSH_ZDOTDIR+x} ]]; then
+	ZDOTDIR=$COTTY_ZSH_ZDOTDIR
+else
+	builtin unset ZDOTDIR
+fi
+builtin unset COTTY_ZSH_ZDOTDIR
+if [[ -r ${ZDOTDIR-$HOME}/.zshenv ]]; then
+	builtin source -- "${ZDOTDIR-$HOME}/.zshenv"
+fi
+if [[ -o interactive && -n $__cotty_dir && -r $__cotty_dir/cotty.zsh ]]; then
+	builtin source -- "$__cotty_dir/cotty.zsh"
+fi
+builtin unset __cotty_dir

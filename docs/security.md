@@ -183,7 +183,8 @@ have not been run with the corrected harness yet.
 | plant a fake socket where confined agents look (`$XDG_RUNTIME_DIR/cotty/agent/`) | possible (the user can write that directory); a fake there sees what the confined agent sends, which a process of the user can already see | read-only mount | as confined, and a tagged agent outside layer 2 cannot create, link or move anything there either (guarded directory) |
 | learn the length and timing of a password through `state` events | denied: while secret input is active the agent's state, output counter and `person_typing` do not move; one event at the start and one at the end; the agent's screen is frozen during the prompt and the marks a program prints per key (sudo-rs's asterisks, `sudo` with `pwfeedback`) read `[private]` | as weak | as weak |
 | read a command the person types in private mode | denied: agents get the state of the moment private mode began; no OSC 133 command line or exit code is recorded during it, and the last command is cleared | as weak | as weak |
-| read rows the person wrote in private mode after it ends | denied: the rows read `[private]` until every column of them was rewritten or erased, wherever the agent moves them (scrolling, insert or delete line, reverse index, scroll regions, insert character, resize), and lines that leave the screen with them are committed as `[private]`; rows are never compared by text, so printing a guess does not tell whether the person saw it (rows `u-private-moved-rows`, `u-private-no-text-oracle`). Residual: what programs keep (shell history, a pager's buffer) can show it again after private mode ends, see below | as weak | as weak |
+| read rows the person wrote in private mode after it ends | denied: the rows read `[private]` until every column of them was rewritten or erased, wherever the agent moves them (scrolling, insert or delete line, reverse index, scroll regions, insert character, resize), and lines that leave the screen with them are committed as `[private]`; rows are never compared by text, so printing a guess does not tell whether the person saw it (rows `u-private-moved-rows`, `u-private-no-text-oracle`). Residual: what programs keep (a pager's buffer, a REPL's history, a shell without cotty's integration) can show it again after private mode ends, see below | as weak | as weak |
+| read a command line typed in private mode from the shell's history (`history`, `fc -l`, Up, `!!`, HISTFILE) | denied in the session's own bash or zsh with cotty's shell integration: the line is kept out of the history list and out of HISTFILE (`TestShellIntBashPrivateHistory`, `TestShellIntBashPrivateHistoryAppended`, `TestShellIntZshPrivateHistory`, lab VM). Not covered: nested shells, ssh, REPLs, fish, the integration turned off; the status line says "history not covered" then. An agent command running in the session can rewrite the private state file, see Private mode and shell history | the state file and HISTFILE are outside the agent's view | as confined |
 | make a fake password prompt look trusted | partly: the lock judges every member of the foreground process group and is amber when any is untrusted or an interpreter; it names the pipeline (`sleep \| python3`) and each process by the executable it judged, not by the name it was started under (a symlink called `sudo` to `head` reads `LOCK head (as sudo)`, row `u-fake-lock-renamed`); it marks every job started after an agent's Enter until the shell is back at its prompt. Residual: a trusted non-interpreter that reads a line (`head`, `dd`, `tee`) is still green under its own name, and the "started by agent" note can be shed (`stty -icanon` keeps the shell's line editor away, a builtin loop outlasts the poll): read the name, not only the colour | as weak | as weak |
 | type a password ahead of a prompt so it is echoed before echo turns off | denied for up to 150 ms after any Enter at the shell prompt, the person's, the agent's or an accepted agent line: person input is held until the prompt turns echo off (row `u-typeahead-agent-enter`). A program slower than that still gets typeahead echoed | as weak | as weak |
 | keep the person out of `cotty attach` by holding the one approval slot (a request nobody answers) or by opening many connections | denied: every attach proves the reattach code before an approval request is even raised, so only a holder of the code can take the slot; a request whose client hung up frees the slot at once, and a terminal whose request was denied waits 30 s before it may ask again; the main socket and the agent endpoint have separate connection caps (128 each) | no admission endpoint in view | as confined |
@@ -321,6 +322,106 @@ Same-run checks of the session itself: the shell and its children have
 `RLIMIT_CORE` 0 (hard), and `HISTFILE` is in
 `~/.local/state/cotty/sessions/<name>/`.
 
+## Private mode and shell history
+
+Private mode hides rows from agents. A command line typed in private mode
+also lands in the shell's history, where an agent could read it later
+(`history`, Up, `!!`, the history file). cotty's shell integration
+(docs/broker.md, Shell integration) keeps such lines out of the history
+of the session's own bash or zsh.
+
+How the shell learns about private mode. The broker writes one number to
+`$XDG_STATE_HOME/cotty/sessions/<name>/private` (mode 0600, replaced
+through a rename): twice the number of times private mode was turned on,
+plus one while it is on. The value grows at every switch and is odd while
+private mode is on. The hooks read it when a command line is accepted
+(zsh `zshaddhistory`; bash expands `PS0`, which runs in the shell itself,
+and acts at the next prompt). A line counts as private when the value
+changed since the line before was accepted, or is odd. That covers a line
+typed in private mode and entered after it ended, a line started before
+it and entered during it, and typeahead typed in private mode while a
+command ran. It also drops, by design, the line run right after a command
+during which private mode was switched (the shell cannot tell which line
+the keys typed meanwhile belong to). A value that cannot be read counts
+as private, and the shell says once that commands are kept out of the
+history.
+
+What happens to a private line. zsh: the hook switches to a history list
+of its own (`fc -p`) for that line; zsh drops that list once the line is
+processed, so the line reaches neither the history list nor HISTFILE,
+and Up does not bring it back. bash: at the next prompt the hook deletes
+the entries the line added (`history -d`). cotty's hook runs first in
+`PROMPT_COMMAND`, before a `history -a` of yours; when something appended
+the line earlier (a `DEBUG` trap, `PS0`), the hook passes the line on a
+pipe, never as an argument, to `cotty __shellint scrub-history`, which
+removes it from the end of HISTFILE (only when the file changed after the
+line was accepted, and only among its last lines).
+
+Why the channel is safe against agents:
+
+- It carries nothing an agent does not already get. Whether and when
+  private mode was on is in the agent's own state; the value counts
+  switches, not keys, so it tells neither what was typed nor how long it
+  was. The decision and the deletion happen inside the shell, on the
+  shell's own memory; no command line travels anywhere.
+- A confined agent cannot see or write the file: `~/.local/state/cotty`
+  is outside its view, and `cotty agent` refuses it as a project or
+  extra path (docs/confinement.md).
+- A forged value can only cost history: a value that looks private drops
+  lines from the history, which an agent that can type commands could do
+  anyway (`history -c`); under `--policy confirm` the person sees every
+  such command.
+- What an agent cannot do from the session's screen: agent input is
+  refused while private mode is on, the hooks never read terminal output,
+  and OSC 133 marks play no part in the decision. Escape sequences an
+  agent prints cannot change the file.
+
+Limits:
+
+- A program that runs in the session runs with your rights, outside any
+  confinement, and can rewrite the file (or your startup files, or the
+  hook scripts in `~/.local/state/cotty/sessions/<name>/shell/`). An agent
+  command left running in the background could keep the value from
+  changing while you type in private mode, and the line would then stay
+  in the history. This is the same trust as for every command an agent
+  types into the session (What cotty is not, README). Do not leave agent
+  jobs running in the background when you use private mode.
+- Covered: the session's own shell, bash or zsh, started by the broker
+  as the session's default shell or as a lone `bash` or `zsh`, with the
+  integration on. Not covered: a nested shell, `ssh` to another host,
+  `sudo -i`, a REPL with its own history (python, psql, mysql, node), fish,
+  history tools that keep their own copy (atuin, mcfly, hstr), a startup
+  file that sets `HISTFILE` to a file other shells share (lines they wrote
+  are kept; only the private line is removed), and your own terminal's
+  scrollback. While private mode is on and the foreground job is not the
+  session's shell with the integration announced, the status line reads
+  `PRIVATE: screen hidden, history not covered`. That text depends on an
+  OSC 133 mark the hooks print (`cotty=1`) together with what the kernel
+  says (the foreground job is the session's shell, still running the
+  executable it started with); a program that prints the mark while the
+  shell is in front can make the status line claim coverage, which is
+  again a program running with your rights.
+- bash older than 5.0 lacks `history -d -1`; the hook then cannot delete
+  the line.
+
+The prompt row after private mode (review finding C). A row reads
+`[private]` while any of its cells was written during private mode. The
+prompt the shell draws during private mode is such a row, and so was the
+command typed on it after private mode ended. The row taint stays: the
+prompt row can also hold output printed in private mode without a final
+newline (a token printed by `cat`), and only OSC 133 marks, which any
+program can print, would tell the prompt from that output. Instead, when
+private mode ends while the session's shell waits at its line editor with
+an empty line (the last bytes written to the PTY ended with an Enter, so
+nothing typed during private mode is in the line) and the prompt began at
+the start of a row, the broker has the shell draw its prompt again: zsh
+through cotty's `TRAPWINCH`, bash by making the PTY one column narrower
+for 60 ms (readline redraws only after a size change). The redraw is
+ordinary output written after private mode. When the prompt shares its
+row with earlier output, no redraw is asked for and the row stays
+`[private]` (readline would erase that output from your screen). Unit
+test `TestPromptRowAfterPrivate`, VM test `TestShellIntPromptAfterPrivate`.
+
 ## Where secrets live in memory
 
 - Masking list: the masking engine (internal/mask) copies each value into
@@ -386,15 +487,19 @@ item says what can happen and what to do meanwhile.
 
 ### Private mode and reads
 
-- Private mode hides rows, not what programs keep. After it ends, the
-  shell's history (Up arrow, `history`, `!!`, zsh autosuggestions), a
-  redraw (`C-l` in a full screen program that kept the text) or a pager's
-  buffer can draw the text again, now as ordinary output the agent reads.
-  Under `--policy confirm` agents cannot press Up, Down, PgUp, PgDn or any
-  Ctrl or Meta key but C-c, nor type history expansion (`!`, `^`), which
-  closes the recall keys of bash and zsh with their default bindings; an
-  approved `history` and autosuggestions still show the line, and under
-  the default policy nothing stops it (broker.md, Private mode). Start
+- Private mode hides rows, not what programs keep. In the session's own
+  bash or zsh with cotty's shell integration, command lines typed in
+  private mode stay out of the history (Private mode and shell history
+  above). Elsewhere (a nested shell, ssh, a REPL, fish, the integration
+  turned off; the status line then reads "history not covered") the
+  history (Up arrow, `history`, `!!`, zsh autosuggestions), a redraw
+  (`C-l` in a full screen program that kept the text) or a pager's buffer
+  can draw the text again, now as ordinary output the agent reads. Under
+  `--policy confirm` agents cannot press Up, Down, PgUp, PgDn or any Ctrl
+  or Meta key but C-c, nor type history expansion (`!`, `^`), which closes
+  the recall keys of bash and zsh with their default bindings; an approved
+  `history` and autosuggestions still show the line, and under the
+  default policy nothing stops it (broker.md, Private mode). There, start
   commands typed in private mode with a space and set
   `HISTCONTROL=ignorespace` (bash) or `setopt HIST_IGNORE_SPACE` (zsh,
   then run one more command), and leave pagers and editors that showed

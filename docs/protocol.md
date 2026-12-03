@@ -221,8 +221,10 @@ cursor advanced by.
 Args: `text` (string, at most 4096 bytes), `enter` (bool).
 
 Types the text into the session. A `\r` or `\n` inside `text` counts as
-Enter. Result: `{"sent": 12, "held_enter": false}`; `held_enter` is true
-when the confirm policy held the Enter (section 10).
+Enter. Result: `{"sent": 12, "held_enter": false, "output_seq": 41}`;
+`held_enter` is true when the confirm policy held the Enter (section 10);
+`output_seq` is the output counter of `wait` results right before the
+text was written.
 
 ### keys (a)
 
@@ -250,8 +252,11 @@ started; without shell integration it falls back to `idle`. `confirmation`
 returns when no confirmation is pending; its `match` is `accepted` or
 `denied`, the person's answer to the last held line.
 
-Result: `{"matched": true, "reason": "idle", "match": "", "state": {}}`.
-On timeout: `matched` false and `reason` `timeout` (not an error).
+Result: `{"matched": true, "reason": "idle", "match": "", "state": {},
+"output_seq": 42}`. On timeout: `matched` false and `reason` `timeout`
+(not an error). `output_seq` counts the output agents may see: it moves
+when an `output` event would be sent, never while private mode or secret
+input is on.
 
 ### subscribe (a p)
 
@@ -413,7 +418,7 @@ insecure broker) is refused before a keystroke is sent.
   "private": false,
   "policy": "auto",
   "pending_confirmation": null,
-  "shell": {"integration": false, "at_prompt": false, "last_command": "", "exit_code": null},
+  "shell": {"integration": false, "at_prompt": false, "last_command": "", "exit_code": null, "marks": 0, "line_editor": true},
   "alt_screen": false,
   "rows": 40, "cols": 120,
   "persons": 1, "agents": 1,
@@ -454,7 +459,13 @@ insecure broker) is refused before a keystroke is sent.
   sent; `mismatch` is true when the line does not end with the typed
   text.
 - `shell`: from OSC 133 marks; hints only, a program can print them.
-  `last_command` is masked. While private mode is on agents get the
+  `last_command` is masked. `marks` counts the prompt (`A`) and command
+  finished (`D`) marks. `line_editor` is not from marks: it is true when
+  a shell waits at its line editor, read from the PTY and /proc (the
+  terminal is not canonical and does not echo, no secret prompt is lit,
+  and the foreground process group is the session's shell or a single
+  process running a shell binary). A broker that does not report it
+  leaves it out. While private mode is on agents get the
   state of the moment it began (shell, foreground, cursor, alt screen),
   with only `keyboard`, `persons`, `agents`, `shared`, `assurance`,
   `require_confined`, `agent_requests_keyboard`, `agent_may_type` and
@@ -469,8 +480,11 @@ insecure broker) is refused before a keystroke is sent.
 Person connections also get a `status` event with the same object plus
 `pending_attach` (list of requests), `agent_text` (the last agent input,
 masked, for the status line), `weak_agents` (connected agents with
-assurance `weak`) and `refused_agents` (agent connections refused by
-`--require-confined` since the session started).
+assurance `weak`), `refused_agents` (agent connections refused by
+`--require-confined` since the session started) and `history_covered`
+(while private mode is on: the foreground job is the session's shell
+running cotty's shell integration, so command lines typed now stay out of
+its history; see broker.md, Shell integration).
 
 ## 9. Masking and private mode in reads
 

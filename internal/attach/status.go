@@ -82,7 +82,13 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 		}
 	}
 	if st.Private {
-		add(sgrPrivate, " PRIVATE ")
+		if st.HistoryCovered {
+			add(sgrPrivate, " PRIVATE ")
+		} else {
+			// Only cotty's shell integration, in the session's own shell,
+			// keeps private command lines out of a history.
+			add(sgrPrivate, " PRIVATE: screen hidden, history not covered ")
+		}
 	}
 	if st.PendingConfirmation != nil {
 		pc := st.PendingConfirmation
