@@ -187,3 +187,25 @@ func TestStatusWeakWording(t *testing.T) {
 		}
 	}
 }
+
+// TestStatusLockKeepsReaderName: when the line does not fit, the lock's
+// short form keeps the whole name of the program that reads the keys
+// (matrix row u-fake-lock-pipeline: at 100 columns, with what the agent
+// typed on the line, the lock read "sleep | pyt>" and hid python3).
+func TestStatusLockKeepsReaderName(t *testing.T) {
+	now := time.Now()
+	st := proto.Status{AgentText: "sleep 3; sleep 6 | python3 /home/lab/cotty-bmatrix/20261203-201935/fakepw.py",
+		AgentActiveAt: now.UTC().Format(time.RFC3339Nano)}
+	st.Agents, st.Shared, st.Assurance = 1, true, proto.AssuranceConfined
+	st.SecretInput = proto.SecretActive
+	st.SecretProgram = &proto.Program{Name: "sleep | python3", Trust: proto.TrustOther, AgentStarted: true}
+	for _, w := range []int{100, 80, 60} {
+		line := stripSGR(renderStatus(statusSegments(st, uiState{session: "bm17680", now: now}), w))
+		if !strings.Contains(line, "LOCK sleep | python3") {
+			t.Errorf("width %d: %q", w, line)
+		}
+		if cells(line) != w {
+			t.Errorf("width %d: line is %d cells", w, cells(line))
+		}
+	}
+}

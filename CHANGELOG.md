@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Status line: a lock that has to take its short form keeps the whole
+  name of the program reading the keys. Since the status line gives way
+  by importance, a lock next to a long agent command was cut to `LOCK
+  sleep | pyt>`, hiding the python3 that read a fake password prompt
+  (matrix row `u-fake-lock-pipeline`).
 - Status line: the agents count now says who may type into the session,
   not only who is connected. It read `agents:0` while a `cotty agent
   --session` run waited for its first tool call, and fell from 2 to 1

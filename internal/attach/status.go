@@ -112,11 +112,14 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 		if p.AgentStarted {
 			short = " (started by agent)"
 		}
+		// The name stays whole in the short form too (up to 24 cells): it
+		// is what tells a fake prompt from a real one (`LOCK sleep |
+		// python3`, matrix row u-fake-lock-pipeline).
 		if p.Trust == proto.TrustSystem {
-			add(prioMust, sgrGreen, " LOCK "+name+note+" ", " LOCK "+clip(p.Name, 12)+short+" ")
+			add(prioMust, sgrGreen, " LOCK "+name+note+" ", " LOCK "+name+short+" ")
 		} else {
 			add(prioMust, sgrAmber, " LOCK "+name+" (not a system program)"+note+" ",
-				" LOCK "+clip(p.Name, 12)+" (not a system program)"+short+" ")
+				" LOCK "+name+" (not a system program)"+short+" ")
 		}
 	}
 	if st.Private {

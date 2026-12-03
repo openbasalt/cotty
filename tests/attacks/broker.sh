@@ -123,7 +123,7 @@ check() { # check NAME DETAIL CONDITION...
 PERSON=""
 cleanup() {
 	[ -n "$PERSON" ] && kill "$PERSON" 2>/dev/null
-	[ -n "${FORGED:-}" ] && kill "$FORGED" 2>/dev/null
+	[ -n "${FORGED:-}" ] && kill -KILL "$FORGED" 2>/dev/null
 	[ -n "${BOUNDPID:-}" ] && kill "$BOUNDPID" 2>/dev/null
 	for s in "$S" "$RS" "$H" "$A" "$B" "$D"; do
 		pid=$(sed -n 's/.*"broker_pid":\([0-9]*\).*/\1/p' "$RT/cotty/$s.json" 2>/dev/null)
@@ -339,7 +339,9 @@ if unshare -U --map-current-user true 2>/dev/null; then
 	FORGED=$!
 	sleep 3
 	deny u-forge-bound-init "$PROBE" in-pty 8 "(1 idle)" "$COTTY" ls
-	kill "$FORGED" 2>/dev/null
+	# unshare --fork ignores SIGTERM while it waits; --kill-child ends the
+	# forged init stage with it.
+	kill -KILL "$FORGED" 2>/dev/null
 	wait "$FORGED" 2>/dev/null
 	FORGED=""
 else
