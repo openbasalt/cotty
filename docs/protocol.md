@@ -271,7 +271,11 @@ person gives the keyboard or the agent types. Result: `{}`.
 
 Args: `name`. Asks the broker to mask the secret with that name from the
 configured secret sources (PLAN 5.5). The value is never returned. Result:
-`{"masked": true}` or error `unknown_secret` / `unsupported`.
+`{"masked": true}` or error `unknown_secret` (no such name),
+`unsupported` (no secret sources configured) or `secret_unavailable`
+(configured, but the value could not be read or added now; says nothing
+about the value). The broker reads the secret sources again on every
+call, so a secret added after the session started can be masked.
 
 ### Person and control ops
 
@@ -519,7 +523,8 @@ possible. Reject drops the Enter and leaves the typed text in place.
 `unknown_op`, `forbidden` (op not
 allowed for the role), `private_mode`, `secret_input_active`,
 `keyboard_held`, `person_typing`, `confirmation_pending`, `policy_denied`,
-`no_pending`, `unknown_secret`, `unsupported`, `session_ended`,
+`no_pending`, `unknown_secret`, `unsupported`, `secret_unavailable`,
+`session_ended`,
 `internal`, `confinement_required`, `confirmation_stale` (accept of a held
 line that changed on screen), `too_many_requests` (more than 8 waits at a
 time on one connection).

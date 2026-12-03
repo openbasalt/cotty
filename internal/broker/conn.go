@@ -910,7 +910,7 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 		default:
 			// Never the engine's own error: it could describe the value
 			// (too short for the list). The broker log has the cause.
-			return nil, proto.Errorf(proto.ErrUnsupported, "%v; try again later or ask the person", ErrNotMaskable)
+			return nil, proto.Errorf(proto.ErrSecretUnavailable, "%v; try again later or ask the person", ErrNotMaskable)
 		}
 	case "resize":
 		var a struct {

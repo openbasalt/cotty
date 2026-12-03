@@ -572,3 +572,35 @@ func TestPrintfQMatchesBash(t *testing.T) {
 		}
 	}
 }
+
+// InReplacement agrees with the engine's ErrInReplacement check, so the
+// command line can refuse a value before a session meets it.
+func TestInReplacement(t *testing.T) {
+	for _, c := range []struct {
+		name, value string
+		others      []string
+		want        bool
+	}{
+		{"MASKED", "masked", nil, true},
+		// Part of its own name, of another name on the list, of a
+		// built-in rule name.
+		{"deploykey2", "deploykey", nil, true},
+		{"API_KEY", "TOKEN_NAME", []string{"MY_TOKEN_NAME"}, true},
+		{"RULE", "-token", nil, true},
+		{"OK", "abc123", nil, false},
+		{"OK", "a-long-random-value-91f3", []string{"deploykey2"}, false},
+	} {
+		if got := InReplacement(c.name, []byte(c.value), c.others); got != c.want {
+			t.Errorf("InReplacement(%q, %q, %v) = %v, want %v", c.name, c.value, c.others, got, c.want)
+		}
+		e := New(Options{})
+		for _, o := range c.others {
+			_ = e.AddSecret(o, []byte("zz-unrelated-"+o))
+		}
+		err := e.AddSecret(c.name, []byte(c.value))
+		if errors.Is(err, ErrInReplacement) != c.want {
+			t.Errorf("engine disagrees for %q: %v", c.name, err)
+		}
+		e.Close()
+	}
+}

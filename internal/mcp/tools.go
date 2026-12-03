@@ -114,7 +114,8 @@ func toolList() []tool {
 		{Name: "term_mask", Title: "Mask a secret by name", Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
 			Description: "Ask cotty to hide a known secret, by the name the person gave it in cotty's secret sources (for example GITHUB_TOKEN), " +
 				"in everything you read from now on; it then reads [masked:NAME]. You never receive the value. Use it before a command " +
-				"that may print that secret. Errors: unknown_secret (no such name), unsupported (no secret sources configured).",
+				"that may print that secret. Errors: unknown_secret (no such name), unsupported (no secret sources configured), " +
+				"secret_unavailable (configured, but its value could not be read now).",
 			InputSchema: obj(map[string]any{
 				"name":    str("the secret's name"),
 				"session": str(sessionDesc),

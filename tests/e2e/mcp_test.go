@@ -145,6 +145,61 @@ func TestMCPMaskedSecret(t *testing.T) {
 	mustContain(t, audit, `"mask.hit"`, "E2E_TOKEN")
 }
 
+// TestMCPMaskFirstSecretAfterStart: a session started while no secret
+// source exists at all (no cotty configuration directory) masks a secret
+// the person adds afterwards with `cotty secrets add` in that session,
+// once the agent calls term_mask.
+func TestMCPMaskFirstSecretAfterStart(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	value := marker("FV")
+	files := t.TempDir()
+	valueFile := filepath.Join(files, "first")
+	if err := os.WriteFile(valueFile, []byte("first: "+value+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p, name := newSession(t, []string{"--ai"}, "bash", "--norc", "--noprofile")
+	p.typ("PS1='$ '\r")
+	c := startMCP(t, "--session", name)
+	time.Sleep(2 * time.Second)
+	c.wantError("term_mask", map[string]any{"name": "E2E_FIRST"}, "unsupported")
+
+	// The person adds the secret in the session, typing the value with
+	// echo off, as `cotty secrets add` asks.
+	p.typ(cottyBin(t) + " secrets add E2E_FIRST\r")
+	p.waitScreen("Value of E2E_FIRST", 10*time.Second)
+	p.typeSlowly(value + "\r")
+	p.waitScreen("E2E_FIRST added", 10*time.Second)
+	time.Sleep(500 * time.Millisecond)
+
+	c.mustTool("term_mask", map[string]any{"name": "E2E_FIRST"}, "E2E_FIRST")
+	c.mustTool("term_run", map[string]any{"command": "cat " + valueFile}, "status: done", "[masked:E2E_FIRST]")
+	assertNoLeak(t, c, value)
+
+	// A value the list cannot hold (it occurs in its own replacement
+	// text, written to the files by hand: `cotty secrets add` refuses it)
+	// is secret_unavailable, not unsupported.
+	dir := filepath.Join(cfgHome, "cotty")
+	conf, err := os.ReadFile(filepath.Join(dir, "secrets.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf = append(conf, []byte("E2E_SELFNAME = file:E2E_SELFNAME\n")...)
+	if err := os.WriteFile(filepath.Join(dir, "secrets.conf"), conf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "secrets.env"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("E2E_SELFNAME=SELFNAME\n")
+	f.Close()
+	c.wantError("term_mask", map[string]any{"name": "E2E_SELFNAME"}, "secret_unavailable")
+	p.typ(cottyBin(t) + " secrets check E2E_SELFNAME\r")
+	p.waitScreen("NOT MASKED: the value occurs in the text masking puts", 10*time.Second)
+}
+
 // TestMCPPrivateMode: private mode freezes the agent's view and refuses
 // its input; rows from that time read [private] afterwards.
 func TestMCPPrivateMode(t *testing.T) {

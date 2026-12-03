@@ -360,7 +360,12 @@ screen clear reuses one place); it is a weak signal, not a detector. Use
 long random values for anything on the list: `cotty secrets add` refuses
 a typed value shorter than 6 bytes and warns on weak ones, and `cotty
 secrets check` reports values under 6 bytes as NOT MASKED (the broker
-cannot mask them). A masked value reads `[masked:NAME]` without padding,
+cannot mask them). A value that occurs in a replacement text (part of
+its own name, of another name on the list or of a built-in rule name,
+such as a value `deploykey` for a secret named `deploykey2`) is refused by
+the broker as well, since masking would print it; `cotty secrets add`
+refuses such a typed value and `cotty secrets check` reports it NOT
+MASKED. A masked value reads `[masked:NAME]` without padding,
 and the cursor column moves with the replacement, so within a row the
 length does not show; a value that wraps still shows its length in whole
 rows. Covered encodings beyond the value itself: base64 at the three byte

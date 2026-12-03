@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Masking: `term_mask` for a configured secret whose value cannot be read
+  or put on the list now answers the new error `secret_unavailable`.
+  It used to answer `unsupported`, which the MCP server explained as "no
+  secret sources are configured", so a refusal in a session older than
+  the first secret looked like the session ignored secrets added later
+  (it does not: the broker reads secrets.conf again on every term_mask).
+  The refusal seen was a value that occurs in its own replacement text
+  (`[masked:NAME]`): `cotty secrets add` now refuses such a typed value
+  and `cotty secrets check` reports it NOT MASKED.
 - `cotty doctor` has an `ssh` line, and docs/confinement.md a paragraph,
   explaining why ssh from a confined agent stops with `Bad owner or
   permissions on /etc/ssh/ssh_config.d/...` (root-owned files appear

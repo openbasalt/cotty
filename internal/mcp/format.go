@@ -25,7 +25,9 @@ var hints = map[string]string{
 	proto.ErrSessionEnded: "The session ended or closed this connection. Call term_sessions to see what is shared now.",
 	proto.ErrUnknownSecret: "No secret with that name is configured. Ask the person for the name they used (`cotty secrets`), " +
 		"never for the value.",
-	proto.ErrUnsupported: "Masking by name is not available in this session (no secret sources are configured).",
+	proto.ErrSecretUnavailable: "The secret is configured, but cotty could not read its value or put it on the masking list now " +
+		"(its source failed, or failed shortly before and is not tried again yet). Ask the person to run `cotty secrets check NAME`; never ask for the value.",
+	proto.ErrUnsupported: "Masking by name is not available: the person has no secret sources configured (`cotty secrets add NAME`).",
 	proto.ErrBadRequest:  "The request was not valid; check the arguments against the tool's description.",
 	proto.ErrForbidden:   "Agents may not do this.",
 	errBadArguments:      "Check the arguments against the tool's description.",

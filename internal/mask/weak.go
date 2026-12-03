@@ -88,3 +88,25 @@ func looksLikeWords(v []byte) bool {
 	}
 	return false
 }
+
+// InReplacement reports whether value, or one of the encodings the engine
+// matches, occurs in the text masking puts in place of a match: the
+// replacement of name, of one of otherNames (the other secrets on the
+// list) or of a built-in rule. The engine refuses such a value
+// (ErrInReplacement), since masking would print it; this lets the
+// command line say so before a session meets it. It says nothing about
+// which part matched.
+func InReplacement(name string, value []byte, otherNames []string) bool {
+	a, vars := buildVariants(value)
+	defer a.free()
+	names := append([]string{name}, otherNames...)
+	for _, r := range BuiltinRules() {
+		names = append(names, r.Name)
+	}
+	for _, n := range names {
+		if leaksInto(vars, replacement(n)) {
+			return true
+		}
+	}
+	return false
+}

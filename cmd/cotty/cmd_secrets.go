@@ -130,10 +130,16 @@ func secretsCheck(confPath string, names []string) int {
 			continue
 		}
 		tooShort, warns := mask.Assess(v)
+		inRepl := !tooShort && mask.InReplacement(n, v, otherNames(cfg, n))
 		clear(v)
 		if tooShort {
 			bad++
 			fmt.Printf("%-24s NOT MASKED: the value is shorter than %d bytes, too short for the masking list (it would hide ordinary text); sessions skip it\n", n, mask.DefaultMinLen)
+			continue
+		}
+		if inRepl {
+			bad++
+			fmt.Printf("%-24s NOT MASKED: %s; sessions skip it\n", n, inReplacementWhy)
 			continue
 		}
 		fmt.Printf("%-24s ok\n", n)
@@ -145,6 +151,22 @@ func secretsCheck(confPath string, names []string) int {
 		return 1
 	}
 	return 0
+}
+
+// inReplacementWhy explains a value the masking list refuses because it
+// occurs in a replacement text.
+const inReplacementWhy = "the value occurs in the text masking puts in its place ([masked:NAME], with this name, another name " +
+	"on the list or a built-in rule name), so masking would print it; use a value that is not part of a secret name"
+
+// otherNames returns the names on the list other than name.
+func otherNames(cfg *secretsrc.Config, name string) []string {
+	var out []string
+	for _, e := range cfg.Secrets {
+		if e.Name != name {
+			out = append(out, e.Name)
+		}
+	}
+	return out
 }
 
 func secretsAdd(confPath string, args []string) int {
@@ -211,6 +233,9 @@ func secretsAdd(confPath string, args []string) int {
 		tooShort, warns := mask.Assess(v)
 		if tooShort {
 			return fail("the value is shorter than %d bytes: cotty does not mask values that short (they would hide ordinary text); not added", mask.DefaultMinLen)
+		}
+		if mask.InReplacement(name, v, otherNames(cfg, name)) {
+			return fail("%s; not added", inReplacementWhy)
 		}
 		if len(warns) > 0 {
 			fmt.Fprintf(os.Stderr, "warning: weak value: %s. %s\n", strings.Join(warns, "; "), weakAdvice)

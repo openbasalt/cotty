@@ -74,6 +74,9 @@ const (
 	ErrConfirmationStale = "confirmation_stale"
 	// ErrTooManyRequests: a per-connection or per-session cap was hit.
 	ErrTooManyRequests = "too_many_requests"
+	// ErrSecretUnavailable: the secret is configured but its value could
+	// not be read or put on the masking list now (term_mask).
+	ErrSecretUnavailable = "secret_unavailable"
 )
 
 // ErrFrameTooLarge is returned for frames above MaxFrame.

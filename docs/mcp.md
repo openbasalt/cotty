@@ -163,9 +163,12 @@ error. The result ends with the bottom 20 rows of the screen.
   masked (docs/security.md).
 - If masking fails (the masker does not return one row per row) the read
   is refused with `internal`, never served unmasked.
-- `term_mask` answers `unknown_secret` for a name not in the list and a
-  generic `unsupported` error for anything else (source failed, value
-  not maskable), which says nothing about the value. A source that fails
+- `term_mask` answers `unknown_secret` for a name not in the list,
+  `unsupported` when no secret sources are configured, and a generic
+  `secret_unavailable` for anything else (source failed, value not
+  maskable), which says nothing about the value. The sources are read
+  again on every call, so a secret added after the session started
+  (`cotty secrets add`) can be masked in that session. A source that fails
   is not run again for 10 s, doubling up to 10 min, so a locked keyring
   is not prompted on every call. A name already masked is read again at
   most every 5 minutes; a rotated value is masked next to the old one
