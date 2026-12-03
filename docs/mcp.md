@@ -13,7 +13,8 @@ cotty mcp [--session NAME] [--agent-dir DIR | --socket PATH] [--log FILE]
 
 - `--session`: the default session for tools called without `session`.
   Without it, a call uses the only shared session, or fails with
-  `ambiguous_session` when there are several.
+  `ambiguous_session` when there are several. Under `cotty agent`, a
+  binding of one session makes that one the default.
 - `--agent-dir`: the agent endpoint directory, one socket per session
   shared with agents (docs/protocol.md section 1). Default:
   `$COTTY_AGENT_DIR` (set by `cotty agent`), else
@@ -28,7 +29,11 @@ cotty mcp [--session NAME] [--agent-dir DIR | --socket PATH] [--log FILE]
 
 Only sessions the person shared (`cotty new --ai`, `cotty share NAME` or
 `^] s`) are listed or usable; asking for another one by name gets
-`not_shared` from the broker.
+`not_shared` from the broker. Under `cotty agent` only the sessions of the
+agent's binding (`cotty agent --session`, `$COTTY_AGENT_SESSIONS`) are
+listed or dialed, and the brokers refuse the others with `not_bound`
+whatever the server does. A session whose terminal runs an agent is never
+listed (`agent_host`).
 
 ## Tools
 
@@ -186,7 +191,8 @@ state:
 Codes: the broker's (docs/protocol.md section 11: `private_mode`,
 `secret_input_active`, `keyboard_held`, `person_typing` with
 `retry_after_ms`, `confirmation_pending`, `policy_denied`, `not_shared`,
-`unknown_secret`, `unsupported`, `session_ended`, `bad_request`, ...) and
+`unknown_secret`, `unsupported`, `session_ended`, `bad_request`,
+`agent_host`, `not_bound`, `key_pending` and the others) and
 the server's own: `no_session`, `ambiguous_session`, `unknown_session`,
 `broker_unreachable`, `bad_arguments`, `unknown_tool`, `cancelled`.
 `term_type`, `term_keys` and `term_run` wait and retry once when the person

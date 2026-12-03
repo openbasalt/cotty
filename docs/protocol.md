@@ -127,9 +127,15 @@ Roles:
 
 - `agent`: reads the masked view and types under arbitration. Any peer of
   the same uid may take it, but only when the session is shared (`--ai` or
-  `cotty share`); otherwise `not_shared`. When the session requires
+  `cotty share`); otherwise `not_shared`. A peer that runs in this
+  session's terminal, or any peer while the terminal runs an agent
+  (docs/broker.md, A session that runs an agent), gets `agent_host`. A
+  confined agent whose binding (`cotty agent --session`, section 6) does
+  not name this session gets `not_bound`. When the session requires
   confined agents (`--require-confined`), a peer whose assurance is `weak`
-  or `insecure` gets `confinement_required`.
+  or `insecure` gets `confinement_required`. An agent connection is
+  closed with `agent_host` when an agent starts on the session's terminal
+  after it connected.
 - `person`: the attach client. Gets the raw, unmasked output stream in `d`
   frames and sends input in `d` frames. Only granted to a peer the broker
   classifies as a person (section 6) and admits (section 7).
@@ -137,7 +143,9 @@ Roles:
   commands (`cotty share`, `cotty kill`). Same classification and admission
   as `person`.
 - `info`: one `info` request, then the broker closes. Granted to peers
-  classified as person, or to any peer when the session is shared.
+  classified as person, or to any peer when the session is shared; a peer
+  that is not a person gets the same `agent_host` and `not_bound` answers
+  as for the agent role, so an agent lists only what it may use.
 
 The broker never trusts the requested role. A peer that asks for `person`
 or `control` and is not classified as a person gets `role_denied` (with the
@@ -315,6 +323,14 @@ server), not what talks to it over its stdio: a program that already has
 all of the user's rights can start a confined MCP server for itself
 (docs/security.md, Assurance levels).
 
+Binding and label. For a `confined` or `strong` agent the broker reads
+the init stage's argv (`--cotty-sessions=a,b` or `*`, and
+`--cotty-label=CMD`, written by `cotty agent`; internal/peer/binding.go):
+the sessions the agent may use, and the name shown on the person's
+status line (`CMD PID`, PID the init stage's as the broker sees it). An
+init stage without these arguments binds no session. A `weak` peer has
+no binding the broker could trust (none is enforced), and its label is
+the name of its parent process.
 ## 7. Admission of person and control connections
 
 Every admission proves a secret, so that the client can check, through
@@ -464,9 +480,13 @@ insecure broker) is refused before a keystroke is sent.
 
 Person connections also get a `status` event with the same object plus
 `pending_attach` (list of requests), `agent_text` (the last agent input,
-masked, for the status line), `weak_agents` (connected agents with
-assurance `weak`) and `refused_agents` (agent connections refused by
-`--require-confined` since the session started).
+masked, for the status line), `agent_label` (which agent typed it),
+`weak_agents` (connected agents with assurance `weak`), `refused_agents`
+(agent connections refused by `--require-confined` since the session
+started), `key_pending` (a key sequence the person started at the shell
+prompt that still waits for its next key: `Esc`, `C-x`, `C-]`,
+`Esc+digits`, `Esc sequence`) and `hosts_agent` (the session's terminal
+runs an agent).
 
 ## 9. Masking and private mode in reads
 
@@ -502,6 +522,7 @@ Agent `type` and `keys` are refused, with these codes, in this order:
 | `keyboard_held`        | the person holds the keyboard |
 | `person_typing`        | the person typed in the last 1.5 s; `retry_after_ms` set |
 | `confirmation_pending` | an agent line waits for the person's answer |
+| `key_pending`          | the shell's line editor waits for the next key of a sequence someone else started (Esc, C-x, C-], Esc C-], a numeric argument): the agent's first byte would finish it (docs/broker.md, A key the shell still waits for); the agent's own open sequence does not stop it |
 | `policy_denied`        | under the confirm policy: keys other than Enter, Backspace, Delete, Space, Left, Right, Home, End and C-c; in `text`, tabs, control characters other than Enter, Backspace and C-c, escape sequences, the history expansion characters `!` and `^` and, when the shell's locale is not UTF-8, bytes above 0x7f (broker.md, Confirm policy) |
 
 Under the confirm policy the text before an Enter is typed, the Enter is
@@ -522,4 +543,7 @@ allowed for the role), `private_mode`, `secret_input_active`,
 `no_pending`, `unknown_secret`, `unsupported`, `session_ended`,
 `internal`, `confinement_required`, `confirmation_stale` (accept of a held
 line that changed on screen), `too_many_requests` (more than 8 waits at a
-time on one connection).
+time on one connection), `agent_host` (the session's terminal runs an
+agent, or the peer runs in it), `not_bound` (the agent's `cotty agent
+--session` binding does not name this session), `key_pending` (section
+10).

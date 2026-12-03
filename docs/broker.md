@@ -38,6 +38,12 @@ for a running session (and closes the weak agents already connected);
 `--require-confined=false` turns it off; plain `cotty share` keeps the
 setting.
 
+`--require-confined` is also what makes an agent's binding hold: only a
+confined agent carries a binding the broker can trust (`cotty agent
+--session`, A session that runs an agent below), so in such a session
+every agent admitted is limited to the sessions it was started for.
+Without it a weak agent reaches every shared session.
+
 ## Confirm policy
 
 `--policy confirm` holds every Enter an agent types until you accept the
@@ -76,6 +82,28 @@ known to cotty, and neither is readline's `convert-meta` turned on in a
 UTF-8 locale. Under the default policy (`auto`) an agent types and runs
 whatever it wants.
 
+## A key the shell still waits for
+
+readline and zle read some keys as the start of a longer sequence and
+wait for the next key, with no timeout: Esc (a Meta prefix), C-x, C-]
+(character search: the next character is the one to look for), Esc C-]
+and a numeric argument (Esc and digits, which repeats the next key). A
+key left like that by you is finished by the first byte an agent types:
+an agent's `echo hi` after your Esc runs as M-e and `cho hi`; after Esc
+3 it becomes `eeecho hi`. `Ctrl-]` `Ctrl-]` sends a literal C-] to the
+shell, which is readline's character search.
+
+The broker follows the bytes it writes while the shell's line editor
+reads them (default emacs bindings of bash and zsh) and refuses agent
+input with `key_pending` while a sequence someone else started is open;
+the status line shows `Esc pending (^C)` (or `C-x`, `C-]`, `Esc+digits`).
+Finish the key, or press C-c, and the agent may type again. An agent's
+own open sequence does not stop that agent (Esc and then b in two calls
+is M-b), but it stops other agents. A job that takes the terminal ends
+the sequence. Not followed: vi mode (after Esc the line editor stays in
+command mode, where letters are commands, until you type i or a) and
+custom bindings that turn other keys into prefixes.
+
 ## The session's shell
 
 The shell runs with `HISTFILE` set to
@@ -100,9 +128,15 @@ scroll margins and absolute row moves so no program can write into that
 row, and redraws it after every burst of output. It shows the session name,
 the lock, private mode, a pending agent line, pending attach requests, who
 holds the keyboard, an agent's request for the keyboard (also while you
-hold it, which is when it matters), what the agent just typed, unconfined
-agents (red) and agents refused by `--require-confined`, the number of
-agents, `confined-only` when the session requires confined agents, and the
+hold it, which is when it matters), a key of yours the shell still waits
+for (A key the shell still waits for, above), unconfined agents (red) and
+agents refused by `--require-confined`, `runs an agent: hidden from
+agents` while an agent runs on the session's terminal, what the agent
+just typed (with several agents attached, which agent: `agent claude
+4242> make test`, the command `cotty agent` started and the pid of its
+init stage; for an unconfined agent the name of the process that started
+its MCP server, which that process chose), the number of agents,
+`confined-only` when the session requires confined agents, and the
 assurance level. A pending attach request comes first (the oldest one,
 which is the one `a` and `x` answer, with a count of the others), and
 names from the session are cut to a few cells, so neither can push the
@@ -322,6 +356,45 @@ guard loaded the name is also registered with it, and the socket is
 claimed: no other process, another broker included, can remove or
 replace it while the broker runs.
 
+## A session that runs an agent
+
+A session whose terminal runs an agent is out of every agent's reach,
+its own agent included. Typing into that terminal lands in the agent
+CLI's input box: one agent could give another instructions as if it were
+you, or answer its permission prompts, and reading it shows the agent's
+whole conversation.
+
+The broker owns the PTY and sees its processes: the shell, its
+descendants, and everything in the shell's kernel session or with the
+session pts as its controlling terminal. The session runs an agent while
+one of them is `cotty agent` (the launcher, its init or exec stage), a
+`cotty mcp`, a process in a `cotty-agent*` cgroup, or a process that
+connected to the session as an agent. The launcher is your process and
+stays where you started it; a confined agent cannot see, signal or trace
+it, and when it ends every process of the agent is killed. The broker
+checks every second, at every poll while a new foreground job is younger
+than 500 ms, at every agent hello and before an agent op when the last
+check is older than 250 ms. A `cotty agent` started in a session does not
+wait for that: before it starts the agent it sends one agent hello to the
+session it runs in (`COTTY_SESSION`), which hides the session at once.
+
+While it runs, the broker removes the session's agent endpoint (agents
+do not see its name in their directory), closes every agent connection,
+refuses new ones with `agent_host`, and hides what the terminal shows
+from agents as private mode does: once the agent exits the session is
+reachable again, and the rows written meanwhile read `[private]`. The
+audit log records `agent.host` with what was found.
+
+An agent CLI you start without `cotty agent` is seen only through its
+`cotty mcp` or its own connection to the session it runs in; it can
+leave the session's process tree first (`setsid`, `systemd-run --user`),
+and it has your rights anyway (docs/security.md, Agent scope).
+
+Each confined agent reaches only the sessions `cotty agent --session`
+named (or every one with `--all-sessions`; docs/confinement.md, The agent
+endpoint); other sessions answer `not_bound`, to `info` too, so
+`term_sessions` does not list them.
+
 ## Limits
 
 At most 128 connections at a time on the session socket and 128 on the
@@ -372,7 +445,8 @@ attaches with role, admission and assurance, agent input (masked) and
 lines, confirmations, secret prompt start and end (program only, a
 keystroke count only with `--count-secret-keys`), masking hits by name,
 private mode, keyboard hold, sharing, agents refused by
-`--require-confined`.
+`--require-confined`, an agent found running on the session's terminal
+and gone again (`agent.host`).
 
 `mask.probe`: a masked value tells whoever prints text that it is on the
 list, so an agent could guess a weak secret by printing candidates and
