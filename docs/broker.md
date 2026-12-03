@@ -177,9 +177,9 @@ agents` while an agent runs on the session's terminal, what the agent
 just typed (with several agents attached, which agent: `agent claude
 4242> make test`, the command `cotty agent` started and the pid of its
 init stage; for an unconfined agent the name of the process that started
-its MCP server, which that process chose), the number of agents,
-`confined-only` when the session requires confined agents, and the
-assurance level. In private mode it reads `PRIVATE` while the session's
+its MCP server, which that process chose), the number of agents that may
+type (`agents:2 (1 idle)`, below), `confined-only` when the session
+requires confined agents, and the assurance level. In private mode it reads `PRIVATE` while the session's
 shell with cotty's integration is in front, and `PRIVATE: screen hidden,
 history not covered` otherwise (no integration, a nested shell, ssh, a
 REPL, an agent CLI or any other program in front). A pending attach request comes first (the oldest one,
@@ -201,6 +201,32 @@ approve is never left out); then the remaining notes go, what the agent
 typed first and the agent's keyboard request and the hotkey help last;
 last the session name and the alerts are cut, sharing the width, the
 session name served first.
+
+The agents count is who may type into the session, not only who is
+connected right now. An agent CLI starts its MCP server (`cotty mcp`)
+lazily and may stop it when idle, so a connection count reads 0 until
+the agent's first tool call and drops while the agent still runs. The
+broker also counts every `cotty agent` run that is bound to the session
+(`--session NAME`, or `--all-sessions`) and alive, and shows those
+without a connection as idle: `agents:2 (1 idle)` is one agent connected
+and one bound agent whose MCP server is not connected. `cotty ls` shows
+the same in its AGENTS column (`2 (1 idle)`) when run from a terminal;
+without one it is not classified as a person and, like an agent, is
+not told about agents that are not connected. An agent started with
+`--all-sessions` counts in every shared session it may reach, the same
+way. The broker learns of a bound agent from the kernel, not from the
+agent (docs/security.md, Agent scope): pid 1 of a pid namespace of its
+own running the broker's own trusted binary as `cotty agent`'s init
+stage, whose parent is the launcher; the binding is read from that init
+stage's arguments. It looks every second and when the foreground job
+changes, and watches each bound init stage with a pidfd: when the
+launcher ends, its init stage is killed and the agent leaves the count
+at once. Weak agents (started without `cotty agent`, by a cotty binary
+the broker does not trust, or without Landlock) have no binding the
+broker can trust and count only while connected; `--require-confined`
+keeps them out. A session that is not shared shows `not shared`, and
+one whose terminal runs an agent counts no idle agent, since no agent
+may reach it then.
 
 After the terminal changes size the client repaints the whole screen
 from its own copy of the session, then draws the status line in the new
@@ -440,8 +466,29 @@ listener is the registered broker of that session name and runs the
 installed binary. And whatever the listener is, the client refuses an
 admission the broker does not prove (the creator token or the code).
 With several sessions `cotty attach`, `share` and `kill` need the session
-name. If the terminal closed without a detach and nobody noted the code,
-the session can only be ended (`cotty kill`, which also needs the code).
+name.
+
+If the terminal closed without a detach and nobody noted the code, the
+session cannot be reattached, but it can be ended: while no person is
+attached, `cotty kill NAME` from a terminal of your own ends it without
+the code (issue #19), and the name is free again. `cotty new --name NAME`
+for a name in use says so. With a person attached, `cotty kill` asks for
+the code (end the session from the attached client, or show the code
+there with `^] c`). The broker allows the kill without the code to a
+process it classifies as a person (the rules above: the trusted cotty
+binary at a terminal outside every cotty session, not in an agent's
+namespaces or cgroup, not tagged by the guard), and that connection may
+do nothing else. Such a process could already end the session with a
+signal to the broker; agents under `cotty agent` cannot see the session
+socket at all (docs/security.md, Ending a detached session). Reattaching
+stays behind the code at every level: the person's role reads the
+unmasked screen and types as you.
+
+A session started by one cotty binary is attached, shared and ended with
+that binary: the broker admits a person only from its own executable.
+When the client is another copy (an installed `cotty` and a build named
+`cotty-test`), it says which binary started the session ("run the same
+command with /usr/local/bin/cotty").
 
 One broker per session name: a broker holds a lock on
 `$XDG_RUNTIME_DIR/cotty/NAME.lock` while it runs, refuses a name whose

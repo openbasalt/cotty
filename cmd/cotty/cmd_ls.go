@@ -49,11 +49,21 @@ func runLs(args []string) int {
 		if t, err := time.Parse(time.RFC3339, info.Created); err == nil {
 			created = t.Local().Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%dx%d\t%d\t%d\t%v\t%s\t%s\n", n, created, info.Cols, info.Rows,
-			info.Persons, info.Agents, info.Shared, info.Policy, assuranceText(info))
+		fmt.Fprintf(tw, "%s\t%s\t%dx%d\t%d\t%s\t%v\t%s\t%s\n", n, created, info.Cols, info.Rows,
+			info.Persons, agentsText(info), info.Shared, info.Policy, assuranceText(info))
 	}
 	_ = tw.Flush()
 	return 0
+}
+
+// agentsText is the AGENTS column: the agents connected and those bound
+// to the session by cotty agent that may connect ("2 (1 idle)"). Weak
+// agents count only while connected.
+func agentsText(info proto.Info) string {
+	if info.IdleAgents > 0 {
+		return fmt.Sprintf("%d (%d idle)", info.Agents+info.IdleAgents, info.IdleAgents)
+	}
+	return fmt.Sprint(info.Agents)
 }
 
 // assuranceText is the ASSURANCE column: the session's level, and for a

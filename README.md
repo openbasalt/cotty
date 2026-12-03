@@ -155,7 +155,9 @@ session, never sent, and the session proves it back, so a program that
 took the session socket's place learns nothing and is refused; while you
 are attached elsewhere, that client also approves the new one. With
 several sessions, `cotty attach`, `share` and `kill` need the session
-name.
+name. A session nobody is attached to ends with `cotty kill NAME`
+without the code, so a lost code costs the session's screen, not the
+name; it is never reattached without the code.
 
 `cotty agent` refuses some setups unless told otherwise:
 `--allow-git-init` lets the agent create a repository in a project

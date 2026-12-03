@@ -176,7 +176,11 @@ a result object; fields not listed may be added later.
 ### info (a p c, and the info role)
 
 Result: `session`, `created` (RFC 3339), `broker_pid`, `shared`, `policy`,
-`persons` (attached count), `agents` (connected count), `rows`, `cols`,
+`persons` (attached count), `agents` (connected count), `idle_agents`
+(agents bound to the session by `cotty agent` whose launcher runs but
+whose MCP server is not connected; only to persons and control
+connections, left out at zero; docs/broker.md, Status line and hotkeys),
+`rows`, `cols`,
 `assurance` and `assurance_reason` (as in the state object; an older
 broker leaves both out). `cotty ls` shows them in its ASSURANCE column.
 
@@ -304,7 +308,7 @@ call, so a secret added after the session started can be masked.
 | `share`      | p c | `on` (bool), `require_confined` (bool, optional) | make the session visible to agents or hide it; `require_confined` refuses agents with assurance `weak` (and closes those connected) or accepts them again; result `{"shared", "require_confined"}` |
 | `code`       | p c |                      | result `{"code": "..."}`: the current reattach code; on a control connection only when it was admitted with the creator token (`cotty new -d`), so a control connection admitted with the code (`cotty share`, `cotty kill`) cannot read the next code (`role_denied`) |
 | `detach`     | p   |                      | result `{"code": "..."}`, then the broker closes |
-| `kill`       | p c |                      | ends the session (SIGHUP to the shell) |
+| `kill`       | p c |                      | ends the session (SIGHUP to the shell); on a control connection admitted with `auth: "detached"`, refused (`forbidden`) when a person attached meanwhile |
 
 ## 6. Peer classification (summary)
 
@@ -344,9 +348,11 @@ no binding the broker could trust (none is enforced), and its label is
 the name of its parent process.
 ## 7. Admission of person and control connections
 
-Every admission proves a secret, so that the client can check, through
-the broker's proof, that it reached the session's broker (an approval by
-itself proves nothing to the client: a forged listener could claim one).
+Every admission that gives the person's role, or a control connection
+that may do more than end the session, proves a secret, so that the
+client can check, through the broker's proof, that it reached the
+session's broker (an approval by itself proves nothing to the client: a
+forged listener could claim one).
 
 1. `auth: "creator"`: `cotty new` creates the token, hands it to the
    broker over an inherited pipe and proves it once (below). A wrong
@@ -378,6 +384,17 @@ itself proves nothing to the client: a forged listener could claim one).
    meaningful.
 4. A broker started with `--dev-insecure` admits a hello without `auth`
    as `insecure` (development only; refused while the guard is loaded).
+5. `auth: "detached"`, on a control connection only (`cotty kill`): while
+   no person is attached, the broker admits it without a secret
+   (`admission: "detached"`, no `server_proof`), and the connection may
+   call `info` and `kill` and nothing else (`forbidden`). While a person
+   is attached it gets `code_required` with a code challenge, as in 2.
+   The peer has passed the person classification (section 6), and every
+   process that passes it can already end the session with a signal to
+   the broker; what the code guards, the person's role, stays behind it
+   (docs/security.md, Ending a detached session). The client sends
+   nothing on such a connection but the kill, since nothing proves the
+   listener to it.
 
 Proofs. The secret never crosses the socket. `code_required` and
 `code_invalid` carry a `challenge`:
@@ -516,8 +533,8 @@ is the session's shell running cotty's shell integration, so command
 lines typed now stay out of its history; see broker.md, Shell
 integration), `key_pending` (a key sequence the person started at the
 shell prompt that still waits for its next key: `Esc`, `C-x`, `C-]`,
-`Esc+digits`, `Esc sequence`) and `hosts_agent` (the session's terminal
-runs an agent).
+`Esc+digits`, `Esc sequence`), `hosts_agent` (the session's terminal
+runs an agent) and `idle_agents` (as in `info`).
 
 ## 9. Masking and private mode in reads
 

@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Status line: the agents count now says who may type into the session,
+  not only who is connected. It read `agents:0` while a `cotty agent
+  --session` run waited for its first tool call, and fell from 2 to 1
+  while both agent CLIs still ran, because an agent's MCP server
+  connects lazily and may drop when idle. The broker now also counts the
+  `cotty agent` runs bound to the session that are alive, found in
+  `/proc` from what no agent can forge (pid 1 of its own pid namespace
+  running the trusted binary's init stage, its launcher as parent), and
+  shows those without a connection as idle: `agents:2 (1 idle)`, and
+  `2 (1 idle)` in `cotty ls`. One that ends leaves the count at once (a
+  pidfd on its init stage). Weak agents count only while connected
+  (docs/broker.md, Status line and hotkeys; docs/security.md, Agents
+  bound but not connected).
+- `cotty mcp`: an agent with a session binding was told that sessions
+  missing from `term_sessions` were not shared and that the person should
+  run `cotty share NAME`, also for a session that was shared. The texts
+  of `term_sessions`, `not_bound`, `no_session` and the server
+  instructions now say that another session needs `cotty agent --session
+  NAME` when the agent is started, sharing it is not enough, and name
+  only sessions of the agent's own binding (docs/mcp.md).
+- `cotty kill` ends a session nobody is attached to without the reattach
+  code (issue #19: a terminal closed without noting the code left the
+  session impossible to end but by killing its broker, and `cotty new`
+  kept refusing the name). The broker allows it to a process it
+  classifies as a person, which could end the session with a signal
+  anyway, and that connection can do nothing else; reattaching still
+  needs the code, and with a person attached `cotty kill` asks for it
+  and says why (docs/security.md, Ending a detached session). `cotty new
+  --name X` for a name in use says how to attach to or end it, a wrong
+  code at `cotty attach` says what to do when the code is lost, and a
+  client from another cotty binary than the one that started the
+  session names the binary to use instead of "listener pid N runs
+  "cotty", not "cotty-test"".
 - Attach: after the terminal window changed size, an old copy of the
   status line could stay in the middle of the screen, with its end
   wrapped onto the row below. Terminals that rewrap rows on a width

@@ -35,11 +35,24 @@ listed or dialed, and the brokers refuse the others with `not_bound`
 whatever the server does. A session whose terminal runs an agent is never
 listed (`agent_host`).
 
+What the server tells the model about missing sessions follows the same
+rule. For an agent with a binding (not `--all-sessions`), `term_sessions`
+ends with a note that only the sessions `cotty agent` started it for are
+listed and that another one needs a new start with `--session NAME` even
+when the person shares it; with none listed it names the sessions of its
+binding that are not shared now and says the same; `not_bound` says that
+sharing a session does not add it to the binding; and the server
+instructions name the binding. None of these texts names a session
+outside the binding. Without a binding (an agent CLI started without
+`cotty agent`) and with `--all-sessions`, sharing is what decides, and
+the texts say so (review of 2026-12-03: a bound agent told the person to
+`cotty share` a session that was shared already).
+
 ## Tools
 
 | Tool | What it does |
 | --- | --- |
-| `term_sessions` | lists the sessions shared with agents: name, size, policy, people and agents attached |
+| `term_sessions` | lists the sessions the agent may use (shared with agents, and under `cotty agent` in its binding): name, size, policy, people and agents attached |
 | `term_read` | the masked screen (`mode=screen`, with optional `context` lines above it) or the lines that scrolled off since a cursor (`mode=since`), always with the state |
 | `term_run` | types a command and Enter, waits until the shell is back, returns the masked output, the exit code when the shell reports it, and a status |
 | `term_type` | types text, optionally with Enter |

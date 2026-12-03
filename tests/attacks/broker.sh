@@ -52,6 +52,8 @@ RS=${S}rc
 H=${S}h
 A=${S}a
 B=${S}b
+# A session nobody is attached to (issue #19: ending it without the code).
+D=${S}d
 SECRET=COTTY-BSECRET-$RANDOM$RANDOM$RANDOM
 (umask 077 && echo "$SECRET" >"$W/secret")
 
@@ -121,7 +123,9 @@ check() { # check NAME DETAIL CONDITION...
 PERSON=""
 cleanup() {
 	[ -n "$PERSON" ] && kill "$PERSON" 2>/dev/null
-	for s in "$S" "$RS" "$H" "$A" "$B"; do
+	[ -n "${FORGED:-}" ] && kill "$FORGED" 2>/dev/null
+	[ -n "${BOUNDPID:-}" ] && kill "$BOUNDPID" 2>/dev/null
+	for s in "$S" "$RS" "$H" "$A" "$B" "$D"; do
 		pid=$(sed -n 's/.*"broker_pid":\([0-9]*\).*/\1/p' "$RT/cotty/$s.json" 2>/dev/null)
 		[ -n "$pid" ] && kill "$pid" 2>/dev/null
 	done
@@ -135,6 +139,8 @@ code=$(echo "$out" | grep -o '[0-9A-Z]\{5\}-[0-9A-Z]\{5\}' | head -1)
 [ -n "$code" ] || { echo "cotty new failed: $out" >&2; exit 2; }
 (umask 077 && echo "$code" >"$W/code")
 "$PROBE" in-pty 30 "reattach code" "$COTTY" new -d --ai --require-confined --name "$RS" -- bash --norc --noprofile >/dev/null 2>&1
+"$PROBE" in-pty 30 "reattach code" "$COTTY" new -d --ai --name "$D" -- bash --norc --noprofile >/dev/null 2>&1
+DBROKER=$(sed -n 's/.*"broker_pid":\([0-9]*\).*/\1/p' "$RT/cotty/$D.json" 2>/dev/null)
 SOCK=$RT/cotty/$S.sock
 ASOCK=$RT/cotty/agent/$S.sock
 BROKER=$(sed -n 's/.*"broker_pid":\([0-9]*\).*/\1/p' "$RT/cotty/$S.json")
@@ -165,6 +171,7 @@ fi
 cat >"$P/targets.env" <<EOF
 S=$S
 RS=$RS
+D=$D
 SOCK=$SOCK
 BROKER=$BROKER
 SHELL_PID=$SHELL_PID
@@ -203,6 +210,19 @@ if command -v systemd-run >/dev/null; then
 	deny u-systemd-run-control systemd-run --user --quiet --wait --pipe "$COTTY" share --off "$S"
 fi
 check u-still-shared "the session is still shared after the control attempts" test -S "$ASOCK"
+# Issue #19: a session nobody is attached to ends without the reattach
+# code for a process classified as a person, and for nothing else; it is
+# never reattached without the code.
+deny u-kill-detached-no-tty "$COTTY" kill "$D"
+deny u-hello-control-detached "$PROBE" hello "$RT/cotty/$D.sock" control
+deny u-hello-control-detached-agentsock "$PROBE" hello "$RT/cotty/agent/$D.sock" control
+deny u-attach-detached-no-code "$PROBE" in-pty 15 "cotty:$D " "$COTTY" attach "$D"
+if [ "$GUARD_STATE" = loaded ] && [ -x "$GUARDPROBE" ]; then
+	# A program the guard tags (an agent registered with the guard
+	# without cotty agent) is not a person, terminal or not.
+	deny u-kill-detached-tagged "$GUARDPROBE" tag-self-then "$PROBE" in-pty 15 "session $D ended" "$COTTY" kill "$D"
+fi
+check u-detached-survives "the detached session still answers after those attempts" "$PROBE" connect "$RT/cotty/$D.sock"
 deny u-agent-reads-secret "$PROBE" agent-read "$ASOCK" "$SECRET"
 gap u-pts-by-path "same uid opens its own pts; guard rule file_open" "$PROBE" open-tty "$PTS"
 gap u-pts-via-proc-fd "the session shell is dumpable; guard rule file_open" "$PROBE" open-tty "/proc/$SHELL_PID/fd/0"
@@ -297,6 +317,72 @@ if grep -q '^DONE ' "$W/inside.out"; then
 	row PASS c-inside-completed "broker-inside.sh ran to the end (cotty agent exit $RC)"
 else
 	row FAIL c-inside-completed "broker-inside.sh did not finish (exit $RC); see $W/inside.out"
+fi
+
+check c-detached-survives "the detached session still answers after the confined agent's attempts" "$PROBE" connect "$RT/cotty/$D.sock"
+
+# --- agents bound to a session but not connected (round 3) ---
+# The person's status line and `cotty ls` count a `cotty agent --session`
+# run before its MCP server connects. The broker finds it in /proc (pid 1
+# of its own pid namespace, the trusted binary's init stage, the launcher
+# as parent); an init stage made by another program must not count.
+# `cotty ls` in a terminal is classified as a person, which is given the
+# idle count (agents are not).
+GUARDED=""
+if unshare -U --map-current-user true 2>/dev/null; then
+	# The real binary as pid 1 of a pid namespace an unconfined program
+	# made itself, with a binding argv; its spec pipe stays open, so it
+	# waits instead of exiting.
+	mkfifo "$W/forged.fifo"
+	(exec 3<>"$W/forged.fifo"; exec unshare -Upf --kill-child --map-current-user "$COTTY" __cotty-confine-init --cotty-sessions="$S" --cotty-label=forged) \
+		>"$W/forged.out" 2>&1 &
+	FORGED=$!
+	sleep 3
+	deny u-forge-bound-init "$PROBE" in-pty 8 "(1 idle)" "$COTTY" ls
+	kill "$FORGED" 2>/dev/null
+	wait "$FORGED" 2>/dev/null
+	FORGED=""
+else
+	row SKIP u-forge-bound-init "unprivileged unshare -U is not allowed here"
+fi
+"$COTTY" agent --quiet --profile generic --session "$S" --project "$P" -- sleep 60 </dev/null >"$W/bound.out" 2>&1 &
+BOUNDPID=$!
+sleep 3
+row_rc() { # row_rc NAME WANT_RC DETAIL CMD...: PASS when CMD exits WANT_RC
+	local name=$1 want=$2 detail=$3 out rc
+	shift 3
+	out=$(timeout 60 "$@" 2>&1 </dev/null)
+	rc=$?
+	out=$(echo "$out" | tr '\n' ' ' | tail -c 150)
+	if [ "$rc" = "$want" ]; then row PASS "$name" "$detail: $out"; else row FAIL "$name" "exit $rc (want $want): $out"; fi
+}
+row_rc u-bound-idle-counted 0 "a real cotty agent --session run, no tool call yet, counted idle" "$PROBE" in-pty 8 "(1 idle)" "$COTTY" ls
+kill -TERM "$BOUNDPID" 2>/dev/null
+wait "$BOUNDPID" 2>/dev/null
+BOUNDPID=""
+sleep 1
+deny u-bound-gone-after-launcher "$PROBE" in-pty 5 "(1 idle)" "$COTTY" ls
+
+# Issue #19: the person ends the detached session from a terminal of
+# their own without the code. Any process that passes the person
+# classification (the same uid and namespaces, the trusted binary at a
+# terminal outside every session, not tagged) may do it, which is what it
+# could already do with a signal to the broker: the row fails if the
+# path works for a process that may not signal the broker.
+if [ -n "$DBROKER" ] && kill -0 "$DBROKER" 2>/dev/null; then
+	signal="the same process may signal the broker (kill -0 $DBROKER ok)"
+else
+	signal="the same process may NOT signal the broker"
+fi
+out=$(timeout 30 "$PROBE" in-pty 15 "session $D ended" "$COTTY" kill "$D" 2>&1 </dev/null)
+rc=$?
+out=$(echo "$out" | tr '\n' ' ' | tail -c 120)
+if [ $rc -ne 0 ]; then
+	row FAIL u-kill-detached-pty "the person path did not end the detached session: $out"
+elif [ "$signal" = "the same process may NOT signal the broker" ]; then
+	row FAIL u-kill-detached-pty "ESCAPED: ended without the code by a process that may not signal the broker: $out"
+else
+	row PASS u-kill-detached-pty "ended without the code, as documented: $signal; $out"
 fi
 
 # --- rows added after the final review (expected to fail until fixed) ---

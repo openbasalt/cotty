@@ -189,6 +189,7 @@ have not been run with the corrected harness yet.
 | take the person or control role on the session socket | refused: not classified as a person (no controlling terminal, not the cotty binary) | the socket is not in the agent's view | as confined; the guard tag also marks the peer |
 | person or control role on the agent endpoint | refused (the endpoint serves only agents) | refused | refused |
 | `cotty share --off` or `cotty kill` without a terminal | refused (no controlling terminal) | no session visible | as confined |
+| `cotty kill` of a session nobody is attached to, from a terminal | allowed without the code, as for the person: the same process may signal the broker anyway (Ending a detached session); with a person attached the code is required | no session visible | a tagged process is refused |
 | `cotty attach` from a fresh terminal | asks for the reattach code; with a person attached, a right code then waits for that person's approval (`^] a`), shown with pid, program, terminal and the names of the requester's first two parents. Without the code no attach request is even raised (row `u-attach-needs-code`) | no session visible | as confined |
 | `systemd-run --user --pty cotty attach` | as from a fresh terminal: the code first (row `u-systemd-run-needs-code`) | the systemd user manager is unreachable | as confined |
 | `systemd-run --user cotty share --off` | refused (no controlling terminal) | unreachable | as confined |
@@ -590,6 +591,142 @@ rows is the probe under `cotty agent`).
 - A program with all the person's rights can start `cotty agent
   --all-sessions -- cotty mcp` for itself (Assurance levels above).
 
+### Agents bound but not connected
+
+Review of 2026-12-03, later the same day: the person started `cotty
+agent --session trabalho -- claude` (trusted binary, `confined`). The
+session's status line read `agents:0` until the agent's first tool
+call, then `agents:1`; with two agents it reached `agents:2` and fell
+back to `agents:1` while both agent CLIs were still open. The count was
+of connections, and an agent CLI starts its MCP server lazily and may
+stop it when idle. The person must know who may type into the session
+before the first key arrives.
+
+The broker now also counts the `cotty agent` runs bound to the session
+that are alive, and shows those without a connection as idle
+(`agents:2 (1 idle)`, docs/broker.md, Status line and hotkeys). It finds
+them itself; nothing is announced to it, so nothing can be announced
+falsely. In `/proc`, during the host scan (every second, and when the
+foreground job changes), a process counts when all of this holds
+(`peer.BoundAgent`):
+
+- it is pid 1 of a pid namespace of its own, in a user namespace other
+  than the broker's;
+- it runs the broker's own binary, which must be trusted (root-owned,
+  not writable by the user), with cotty agent's init stage as its first
+  argument; the binding comes from that argv, the same place the broker
+  reads it from when the agent connects, and the agent cannot change it
+  (Agent scope above);
+- its parent is the launcher: the same trusted binary running `agent`,
+  in the broker's own user and pid namespaces, started before it;
+- the kernel has Landlock (without it cotty agent's agents are weak and
+  no binding is enforced).
+
+Processes in the broker's own pid namespace, or not pid 1 of theirs, are
+remembered by pid and start time and not read again. A connected agent
+is matched to its bound run by the init stage (pid and start time), so
+one agent is never counted twice. When the launcher ends, its init stage
+gets SIGKILL (Pdeathsig): the broker holds a pidfd on each bound init
+stage (up to 64 per session; past that the next scan, within a second)
+and drops the agent the moment it exits.
+
+Who can change the count:
+
+| Who | Inflate it | Hide from it |
+| --- | --- | --- |
+| a confined agent (`cotty agent`) | no: it would need pid 1 of a new pid namespace, and seccomp refuses new user and pid namespaces (row `c-new-pid-namespace`); inside its own namespace pid 1 is the init stage | no: it cannot see, signal or trace the launcher or the init stage, nor change the init stage's argv |
+| an unconfined program of the user | only by starting `cotty agent --session NAME` for real, which is an agent that may connect and should count; the trusted binary run as an init stage by another parent (`unshare -Upf cotty __cotty-confine-init`) does not count (row `u-forge-bound-init`) | it can end any launcher of the person (same uid), which ends that agent too |
+| a weak agent (no `cotty agent`, an untrusted cotty binary, no Landlock) | counts only while connected; the broker has no binding it could trust | it is not counted until it connects, and drops from the count when its MCP server disconnects |
+
+So the idle count is exact for confined agents and says nothing about
+weak ones, which the status line shows separately in red while they are
+connected. `--require-confined` keeps weak agents out of the session
+altogether. Agents are not told the idle count: `info` gives it to
+persons and control connections only.
+
+Rows: `u-bound-idle-counted` (control: a real `cotty agent --session`
+run, no tool call yet, reads `(1 idle)` in `cotty ls`),
+`u-bound-gone-after-launcher`, `u-forge-bound-init`,
+`c-new-pid-namespace`. Unit tests: internal/peer `TestBoundAgent`,
+internal/broker `TestBoundAgentIdle`, `TestBoundAgentScope`,
+internal/attach `TestStatusLineIdleAgents`. Lab VM: e2e
+`TestBoundAgentCount` (no tool call: idle; first call: connected; MCP
+server ended while the agent runs: idle again; launcher ended: gone).
+
+### What the agent is told about other sessions
+
+A bound agent listed the sessions and told the person that sessions
+they did not share do not appear, and to run `cotty share NAME` for
+another one. That session was shared; the binding was what was
+missing. The MCP server's texts (`term_sessions`, `not_bound`,
+`no_session`, the server instructions) now say, for an agent with a
+binding, that another session needs `cotty agent --session NAME` when
+the agent is started, sharing it is not enough. They name only the
+sessions of the agent's own binding (docs/mcp.md). Unit test
+internal/mcp `TestBoundHints`; lab VM e2e `TestBoundAgentCount`.
+
+## Ending a detached session
+
+Issue #19: `cotty new --name X`, then the terminal window closed without
+anyone noting the reattach code. `cotty kill X` from another terminal
+asked for the code, which is shown only at detach or with `^] c` in an
+attached client: the person could end the session only by killing the
+broker by pid, and `cotty new --name X` kept failing.
+
+Why the code exists: a process classified as a person is not proof of
+the person. The classification (protocol.md section 6) rules out agents
+under `cotty agent`, processes in the session, tagged processes and
+other binaries, but an unconfined program of the same user can still
+run the trusted binary at a terminal it made (`script -c 'cotty attach
+X'`). The person's role gives the unmasked screen and scrollback and the
+keyboard: the code is what such a program does not have.
+
+Options weighed:
+
+1. Allow everything to a person at a terminal while nobody is attached.
+   Refused: it gives an unconfined program the person's role, which with
+   the guard loaded it has no other way to get (the guard keeps it away
+   from the session pts).
+2. `cotty kill` requires what `cotty new` requires (a terminal, the
+   trusted binary). That is the classification itself; on its own it
+   says nothing about why ending is safe.
+3. End, and nothing else, for a peer classified as a person while no
+   person is attached. Chosen, because of what such a peer can already
+   do: it has the person's uid and the broker's own user and pid
+   namespaces, and it is not tagged by the guard, so it can end the
+   session with a signal to the broker (or to its shell) at every
+   assurance level; the guard's `task_kill` rule covers tagged processes
+   only, and a tagged process fails the classification. The path adds a
+   clean way to do what was possible, and nothing that was not.
+
+What the connection may do: `info` and `kill` only (protocol.md section
+7, `auth: "detached"`). The code, the share setting and the person's
+role stay behind the code. While a person is attached the code is
+required as before (the person can end the session there, or show the
+code), and a kill on a detached admission is refused when a person
+attached in between. The broker log records who ended it (pid, binary,
+terminal). The client proves nothing and is proven nothing on this
+path, so it sends only the kill; a listener that is not the broker
+learns no secret.
+
+Reattaching without the code stays refused at every level: no evidence
+the broker can read tells the person from an unconfined program of the
+same user at a terminal it made, and the person's role is more than a
+signal can do. A lost code means the session's screen is lost; its
+programs can be ended.
+
+| Who tries | ends a detached session | takes it over (attach) |
+| --- | --- | --- |
+| a confined agent (`cotty agent`) | no: the session socket is not in its view; on the agent endpoint the control role is refused (rows `c-kill-detached`, `c-kill-detached-pty`, `c-hello-control-detached-agentsock`) | no (row `c-attach-detached-pty`) |
+| a program tagged by the guard | no: not a person, terminal or not (row `u-kill-detached-tagged`, guard loaded); its signals to the broker are denied too | no |
+| an unconfined program without a terminal (`systemd-run --user`, an agent CLI's tool call) | no (rows `u-kill-detached-no-tty`, `u-hello-control-detached`, `u-hello-control-detached-agentsock`) | no |
+| an unconfined program at a terminal it made (`script`, a pty) | yes, as documented: it may signal the broker anyway, and the row fails if that ever stops being true while the path works (row `u-kill-detached-pty`) | no: the code is asked for (row `u-attach-detached-no-code`) |
+| the person at a terminal | yes, without the code (integration `TestKillDetachedWithoutCode`) | with the code only |
+
+With a person attached, `cotty kill` asks for the code and says why
+(integration `TestKillAttachedNeedsCode`). Unit tests: internal/broker
+`TestAdmitDetached`, internal/attach `TestConnectDetached`.
+
 ## Agent input into an open key sequence
 
 Also from the 2026-12-03 review: after the person held and gave back the
@@ -800,6 +937,12 @@ are in the PR that added them and in `tests/attacks/results/`.
 
 ### Admission
 
+- A session nobody is attached to can be ended without the reattach
+  code by any process the broker classifies as a person, including an
+  unconfined program of yours at a terminal it made (Ending a detached
+  session). Such a program could end it with a signal anyway. It cannot
+  reattach without the code; with the code lost, the session's screen
+  cannot be recovered.
 - The approval request names the requester's pid, program (always
   `cotty` for an attach), terminal and its first two parents. Those
   names are process names, which a program can choose: an agent's
