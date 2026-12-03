@@ -39,6 +39,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/openbasalt/cotty/internal/guard"
+	"github.com/openbasalt/cotty/internal/peer"
 	"github.com/openbasalt/cotty/internal/session"
 )
 
@@ -117,7 +118,21 @@ func Launch(la LaunchArgs) int {
 	if _, _, err := guard.ForAgent(cg, socks, guarded); err != nil {
 		return fail("cotty-guard refused to register the agent: %v", err)
 	}
+	if !la.Opts.DryRun {
+		announceHost(env)
+	}
 	return runOutside(pl, la.Opts, cg)
+}
+
+// bindingText describes the sessions the agent may use, for the banner.
+func bindingText(opts Options) string {
+	switch {
+	case opts.AllSessions:
+		return "every shared session whose terminal does not host an agent (--all-sessions)"
+	case len(opts.Sessions) == 0:
+		return "none (the agent reaches no cotty session; start it with --session NAME)"
+	}
+	return strings.Join(opts.Sessions, ", ")
 }
 
 // probeScope checks that the user manager answers before cotty replaces
@@ -178,7 +193,13 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	cmd := exec.Command("/proc/self/exe", StageInit)
+	// The binding travels in the init stage's argv, where the brokers read
+	// it and the agent cannot change it (peer/binding.go).
+	label := ""
+	if len(sp.Argv) > 0 {
+		label = filepath.Base(sp.Argv[0])
+	}
+	cmd := exec.Command("/proc/self/exe", append([]string{StageInit}, peer.InitArgs(opts.Sessions, opts.AllSessions, label)...)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID |
@@ -240,6 +261,7 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 			fmt.Fprintf(os.Stderr, ", mcp")
 		}
 		fmt.Fprintln(os.Stderr, ")")
+		fmt.Fprintf(os.Stderr, "cotty agent: sessions: %s\n", bindingText(opts))
 		for _, n := range pl.Notes {
 			fmt.Fprintf(os.Stderr, "cotty agent: note: %s\n", n)
 		}

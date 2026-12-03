@@ -35,37 +35,47 @@ const InitStage = "__cotty-confine-init"
 // -- cotty mcp`), or feed the init stage a plan of its own, and is then
 // reported confined.
 func (c *Classifier) verifyLaunch(in Info) string {
+	why, _, _ := c.checkLaunch(in)
+	return why
+}
+
+// checkLaunch is verifyLaunch that also returns, for a peer that runs in
+// a confinement cotty built, the pid of its init stage as the broker
+// sees it and what was read of that process (its argv carries the
+// agent's binding, binding.go).
+func (c *Classifier) checkLaunch(in Info) (string, int, task) {
+	var none task
 	if !c.ExeTrusted {
-		return "the cotty binary can be replaced by the user (" + c.ExeReason + "), so a confinement it reports proves nothing"
+		return "the cotty binary can be replaced by the user (" + c.ExeReason + "), so a confinement it reports proves nothing", 0, none
 	}
 	if c.LandlockABI <= 0 {
-		return "the kernel has no Landlock, so cotty agent cannot restrict the agent's files"
+		return "the kernel has no Landlock, so cotty agent cannot restrict the agent's files", 0, none
 	}
 	if in.PID <= 0 {
-		return "its pid is not visible from the session, so its confinement cannot be checked"
+		return "its pid is not visible from the session, so its confinement cannot be checked", 0, none
 	}
 	if in.UserNS == "" || in.PidNS == "" || in.UserNS == c.SelfUserNS || in.PidNS == c.SelfPidNS {
-		return "not in a user and pid namespace of its own"
+		return "not in a user and pid namespace of its own", 0, none
 	}
 	self, err := readTask(in.PID)
 	if err != nil {
-		return "cannot read its process: " + err.Error()
+		return "cannot read its process: " + err.Error(), 0, none
 	}
 	if self.stat.StartTime != in.StartTime {
-		return "the process exited during classification"
+		return "the process exited during classification", 0, none
 	}
 	if self.noNewPrivs != 1 {
-		return "no_new_privs is not set"
+		return "no_new_privs is not set", 0, none
 	}
 	if c.SeccompFilter && self.seccomp != 2 {
-		return "no seccomp filter"
+		return "no seccomp filter", 0, none
 	}
 	// pid 1 of the peer's pid namespace: the last ancestor in it.
 	initPID := 0
 	for _, p := range in.ChainPIDs {
 		ns, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(p), "ns", "pid"))
 		if err != nil {
-			return fmt.Sprintf("cannot read the pid namespace of its ancestor %d: %v", p, err)
+			return fmt.Sprintf("cannot read the pid namespace of its ancestor %d: %v", p, err), 0, none
 		}
 		if ns != in.PidNS {
 			break
@@ -73,32 +83,32 @@ func (c *Classifier) verifyLaunch(in Info) string {
 		initPID = p
 	}
 	if initPID == 0 {
-		return "its parent is outside its pid namespace (the namespace was entered from outside)"
+		return "its parent is outside its pid namespace (the namespace was entered from outside)", 0, none
 	}
 	init, err := readTask(initPID)
 	if err != nil {
-		return fmt.Sprintf("cannot read pid 1 of its namespace (%d): %v", initPID, err)
+		return fmt.Sprintf("cannot read pid 1 of its namespace (%d): %v", initPID, err), 0, none
 	}
 	switch {
 	case init.nsPID != 1:
-		return fmt.Sprintf("its oldest ancestor in its pid namespace (%d) is not that namespace's pid 1", initPID)
+		return fmt.Sprintf("its oldest ancestor in its pid namespace (%d) is not that namespace's pid 1", initPID), 0, none
 	case init.exe == "" || init.exe != c.SelfExe:
-		return fmt.Sprintf("pid 1 of its namespace runs %q, not the cotty binary %q", init.exe, c.SelfExe)
+		return fmt.Sprintf("pid 1 of its namespace runs %q, not the cotty binary %q", init.exe, c.SelfExe), 0, none
 	case len(init.argv) < 2 || init.argv[1] != InitStage:
-		return "pid 1 of its namespace is not cotty agent's init stage"
+		return "pid 1 of its namespace is not cotty agent's init stage", 0, none
 	case init.userNS != in.UserNS:
-		return "pid 1 of its namespace is in another user namespace"
+		return "pid 1 of its namespace is in another user namespace", 0, none
 	case init.mntNS == "" || init.mntNS != self.mntNS:
-		return "not in the mount view cotty agent built"
+		return "not in the mount view cotty agent built", 0, none
 	case init.stat.StartTime > in.StartTime:
-		return "pid 1 of its namespace started after it (pid reused)"
+		return "pid 1 of its namespace started after it (pid reused)", 0, none
 	}
 	// The ancestor read above is still the one in the chain (no pid
 	// reuse between the reads).
 	if st, err := ReadStat(initPID); err != nil || st.StartTime != init.stat.StartTime {
-		return "pid 1 of its namespace exited during classification"
+		return "pid 1 of its namespace exited during classification", 0, none
 	}
-	return ""
+	return "", initPID, init
 }
 
 // task is what verifyLaunch reads about one process.

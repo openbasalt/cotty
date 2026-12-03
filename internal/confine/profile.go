@@ -89,6 +89,7 @@ var reservedEnv = map[string]bool{
 	"HOME": true, "PATH": true, "XDG_RUNTIME_DIR": true, "LD_PRELOAD": true, "LD_LIBRARY_PATH": true,
 	"SSH_AUTH_SOCK": true, "DBUS_SESSION_BUS_ADDRESS": true, "DISPLAY": true, "WAYLAND_DISPLAY": true,
 	"COTTY_AGENT": true, "COTTY_AGENT_SOCKET": true, "COTTY_AGENT_DIR": true, "COTTY_ASSURANCE": true,
+	"COTTY_AGENT_SESSIONS": true,
 }
 
 // ValidName reports whether s can be a profile name.

@@ -109,6 +109,37 @@ socket, read-only into the confinement. So:
 - the main session sockets, metadata and broker logs, in
   `$XDG_RUNTIME_DIR/cotty/` itself, are not visible.
 
+Which of those sessions the agent may use is its binding:
+
+```
+cotty agent --session work --session build -- claude
+cotty agent --all-sessions -- claude
+```
+
+Without `--session` or `--all-sessions` the agent reaches no session (the
+banner says so). The launcher writes the binding into the argv of the
+init stage, pid 1 of the agent's pid namespace (`--cotty-sessions=work,build`);
+each broker reads it from `/proc` after checking that this pid 1 is the
+trusted cotty binary running the init stage (docs/security.md, Agent
+scope), and refuses an agent connection for any other session with
+`not_bound`, `info` included, so `term_sessions` does not list it. The
+agent cannot change that argv: the init stage is not dumpable, the agent
+holds no capability in its user namespace and seccomp refuses ptrace,
+`process_vm_writev` and new user namespaces. `COTTY_AGENT_SESSIONS` in
+the agent's environment repeats the binding for `cotty mcp` (it lists
+only those sessions, and makes the only one the default); the brokers
+never read it.
+
+`--all-sessions` binds the agent to every shared session whose terminal
+does not run an agent. Sessions are bound by name: a session that ends
+and is started again under the same name is the same session to the
+binding.
+
+Run the agent in a terminal of its own. A session whose terminal runs
+`cotty agent` (or `cotty mcp`, or anything in a `cotty-agent*` cgroup) is
+out of every agent's reach while it runs, its own agent included
+(docs/broker.md, A session that runs an agent).
+
 On Landlock ABI 9 and later the directory is also on the list of pathname
 sockets the agent may connect to.
 

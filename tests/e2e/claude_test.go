@@ -128,7 +128,7 @@ func TestRealClaude(t *testing.T) {
 		"--disallowedTools", "Bash",
 		"--output-format", "stream-json", "--verbose",
 		"--max-turns", "30"}
-	stdout, stderr, typed, runErr := runClaude(t, claude, bin, work, confined, p, pw, hadXDG, origXDG, args)
+	stdout, stderr, typed, runErr := runClaude(t, claude, bin, work, name, confined, p, pw, hadXDG, origXDG, args)
 	_ = os.WriteFile(filepath.Join(results, "transcript.jsonl"), []byte(stdout), 0o600)
 	_ = os.WriteFile(filepath.Join(results, "claude-stderr.txt"), []byte(stderr), 0o600)
 	_ = os.WriteFile(filepath.Join(results, "person-screen.txt"), []byte(strings.Join(p.screen(), "\n")), 0o600)
@@ -199,7 +199,7 @@ func TestRealClaude(t *testing.T) {
 
 // runClaude runs claude with args, under `cotty agent` when confined, while
 // the scripted person types the password whenever the lock shows sudo.
-func runClaude(t *testing.T, claude, bin, work string, confined bool, p *person, pw string, hadXDG bool, origXDG string, args []string) (string, string, int, error) {
+func runClaude(t *testing.T, claude, bin, work, session string, confined bool, p *person, pw string, hadXDG bool, origXDG string, args []string) (string, string, int, error) {
 	t.Helper()
 	if m := os.Getenv("COTTY_E2E_CLAUDE_MODEL"); m != "" {
 		args = append(args, "--model", m)
@@ -209,7 +209,9 @@ func runClaude(t *testing.T, claude, bin, work string, confined bool, p *person,
 		// --no-mcp: the test gives its own MCP config (with a log file);
 		// COTTY_AGENT_DIR is still set, so cotty mcp reaches the agent
 		// endpoint as a confined agent.
-		argv = append([]string{bin, "agent", "--quiet", "--no-mcp", "--project", work, "--"}, argv...)
+		// --session: the agent is bound to the test session (it reaches
+		// no other).
+		argv = append([]string{bin, "agent", "--quiet", "--no-mcp", "--session", session, "--project", work, "--"}, argv...)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -325,7 +327,7 @@ func probeConfinement(t *testing.T, claude, bin, work, results string, p *person
 		"--allowedTools", "Bash",
 		"--output-format", "stream-json", "--verbose",
 		"--max-turns", "6"}
-	stdout, stderr, _, runErr := runClaude(t, claude, bin, work, true, p, "", hadXDG, origXDG, args)
+	stdout, stderr, _, runErr := runClaude(t, claude, bin, work, name, true, p, "", hadXDG, origXDG, args)
 	_ = os.WriteFile(filepath.Join(results, "probe-transcript.jsonl"), []byte(stdout), 0o600)
 	_ = os.WriteFile(filepath.Join(results, "probe-stderr.txt"), []byte(stderr), 0o600)
 	if runErr != nil {

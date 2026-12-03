@@ -48,6 +48,24 @@ type Options struct {
 	// ShowHidden leaves the profile's hidden home directories (home.hide,
 	// such as Claude Code's IDE lock files) visible.
 	ShowHidden bool
+	// Sessions are the cotty sessions the agent may use (--session); the
+	// brokers enforce it from the init stage's argv (peer.InitArgs).
+	// Empty and AllSessions false: no session.
+	Sessions []string
+	// AllSessions binds the agent to every session shared with agents
+	// whose terminal does not host an agent (--all-sessions).
+	AllSessions bool
+}
+
+// BindingHint is the value of COTTY_AGENT_SESSIONS inside the agent:
+// the bound session names separated by commas, "*" for every session, or
+// empty. It only helps `cotty mcp` pick and list sessions; the brokers
+// never trust it (they read the binding from the init stage).
+func (o Options) BindingHint() string {
+	if o.AllSessions {
+		return "*"
+	}
+	return strings.Join(o.Sessions, ",")
 }
 
 // Plan is a computed launch: the spec plus what the launcher reports.
@@ -675,6 +693,7 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 	if insideAgentDir != "" {
 		set["COTTY_AGENT_DIR"] = insideAgentDir
 	}
+	set["COTTY_AGENT_SESSIONS"] = opts.BindingHint()
 	for k, v := range prof.Env {
 		set[k] = expandHome(v, home)
 	}

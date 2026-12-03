@@ -22,6 +22,13 @@ var hints = map[string]string{
 		"and only the keys Enter, Backspace, Delete, Space, Left, Right, Home, End and C-c. Type whole commands; do not complete them with Tab.",
 	proto.ErrNotShared: "The person has not shared this session with agents. Ask them to run `cotty share SESSION`, " +
 		"or to start a shared session with `cotty new --ai`.",
+	proto.ErrAgentHost: "This session's terminal runs an agent (maybe you): no agent may read or type there. " +
+		"Do not try to reach it another way; work in a session the person shared for you (term_sessions).",
+	proto.ErrNotBound: "You were started without this session in your binding (`cotty agent --session NAME`). " +
+		"Use the sessions term_sessions lists; if you need this one, ask the person to restart you with --session for it.",
+	proto.ErrKeyPending: "The person pressed a key that starts a sequence (Esc, C-x, C-] or a numeric argument) at the shell prompt, " +
+		"and the shell still waits for the next key: anything you type now would be taken by it and your text would arrive " +
+		"changed. Ask the person to finish the key or press C-c, then try again; do not send keys to clear it yourself.",
 	proto.ErrSessionEnded: "The session ended or closed this connection. Call term_sessions to see what is shared now.",
 	proto.ErrUnknownSecret: "No secret with that name is configured. Ask the person for the name they used (`cotty secrets`), " +
 		"never for the value.",
@@ -43,6 +50,7 @@ var hints = map[string]string{
 var arbitration = map[string]bool{
 	proto.ErrPrivateMode: true, proto.ErrSecretInputActive: true, proto.ErrKeyboardHeld: true,
 	proto.ErrPersonTyping: true, proto.ErrConfirmationPending: true, proto.ErrPolicyDenied: true,
+	proto.ErrKeyPending: true,
 }
 
 func (s *Server) formatError(ctx context.Context, sess string, e *toolError) string {

@@ -38,6 +38,12 @@ type Server struct {
 	Dir string
 	// Session is the default session name (`cotty mcp --session`).
 	Session string
+	// Bound, when not nil, lists the sessions `cotty agent` bound this
+	// agent to ($COTTY_AGENT_SESSIONS, "*" for every one): only those are
+	// listed or dialed. It is a convenience for the model, not a
+	// boundary: the brokers enforce the binding from what the agent
+	// cannot change, and refuse other sessions with not_bound.
+	Bound []string
 	// Log receives one line per tool call: tool, session, duration,
 	// outcome and sizes. Never terminal content, never typed text.
 	Log *log.Logger
@@ -189,7 +195,7 @@ func (s *Server) sessions(ctx context.Context) ([]sessionEntry, error) {
 	var out []sessionEntry
 	for _, sock := range socks {
 		info, err := sessionInfo(ctx, sock)
-		if err != nil || !info.Shared {
+		if err != nil || !info.Shared || !s.bound(info.Session) {
 			continue
 		}
 		out = append(out, sessionEntry{socket: sock, info: info})
@@ -214,6 +220,19 @@ func sessionInfo(ctx context.Context, sock string) (proto.Info, error) {
 	return info, err
 }
 
+// bound reports whether the binding hint lets this agent use a session.
+func (s *Server) bound(name string) bool {
+	if s.Bound == nil {
+		return true
+	}
+	for _, b := range s.Bound {
+		if b == "*" || b == name {
+			return true
+		}
+	}
+	return false
+}
+
 // resolve picks the session for a tool call.
 func (s *Server) resolve(ctx context.Context, name string) (string, string, error) {
 	if name == "" {
@@ -221,6 +240,10 @@ func (s *Server) resolve(ctx context.Context, name string) (string, string, erro
 	}
 	if name != "" && !session.ValidName(name) {
 		return "", "", &toolError{Code: errUnknownSession, Message: fmt.Sprintf("invalid session name %q", name)}
+	}
+	if name != "" && !s.bound(name) {
+		return "", "", &toolError{Code: proto.ErrNotBound,
+			Message: fmt.Sprintf("this agent was started without session %q in its binding (cotty agent --session)", name)}
 	}
 	if name != "" && s.AgentSocket == "" && s.AgentDir != "" {
 		// The agent endpoint of a session exists only while it is shared.

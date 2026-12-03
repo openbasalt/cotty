@@ -51,6 +51,35 @@
   `output_seq` in `type` and `wait` results). It used to wait for its
   whole timeout without shell integration when the prompt did not match
   its heuristic. OSC 133 marks only add the exit code.
+- Agent scope (security, review 2026-12-03): a session whose terminal
+  runs an agent (`cotty agent`, `cotty mcp` or a `cotty-agent*` cgroup in
+  its process tree, or a process of it that connects as an agent) is out
+  of every agent's reach while that agent runs: its agent endpoint is
+  removed, agent connections are closed and new ones get `agent_host`,
+  and what the terminal shows meanwhile reads `[private]` afterwards. An
+  agent could read the session it ran in (its own conversation and
+  permission prompts) and type into it, and other agents could type into
+  an agent CLI's input box.
+- `cotty agent --session NAME` (repeatable) and `--all-sessions`: the
+  sessions a confined agent may use. Without them the agent reaches no
+  session (breaking: add `--session` to existing `cotty agent` command
+  lines). The broker reads the binding from the agent's init stage, which
+  the agent cannot change, and answers `not_bound` for other sessions
+  (also to `info`, so `term_sessions` does not list them). Agents started
+  without `cotty agent` are not bound; `--require-confined` keeps them
+  out.
+- Agent input is refused with `key_pending` while the shell's line
+  editor waits for the next key of a sequence the person (or another
+  agent) started: Esc, C-x, C-], Esc C-] or a numeric argument. The
+  agent's first byte finished that sequence: `echo` reached the shell as
+  `cho` after the person's Esc, or after `Ctrl-]` `Ctrl-]`, which sends
+  readline's character search. The status line shows `Esc pending (^C)`.
+- Status line: with more than one agent attached it names the agent that
+  typed (`agent claude 4242> make test`); it shows `runs an agent: hidden from
+  agents` while the session hosts one.
+- Protocol (additive): error codes `agent_host`, `not_bound`,
+  `key_pending`; status fields `agent_label`, `key_pending`,
+  `hosts_agent`; audit event `agent.host`.
 
 - Confirm policy: agent text may no longer hold any `!`. A `!` before a
   blank, `=` or `(` was allowed, and the editing keys agents keep turned

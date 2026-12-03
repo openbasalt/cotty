@@ -114,9 +114,24 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 	if st.RefusedAgents > 0 {
 		add(sgrAsk, " refused "+plural(st.RefusedAgents, "unconfined agent")+" ")
 	}
+	if st.KeyPending != "" {
+		// The person's key waits for its next key at the shell prompt:
+		// agents are refused until it is finished (an agent's first
+		// character would complete it). Before the agent segments: it is
+		// what blocks them.
+		add(sgrAsk, " "+clip(st.KeyPending, 12)+" pending (^C) ")
+	}
+	if st.HostsAgent {
+		add(sgrDim, " runs an agent: hidden from agents ")
+	}
 	if st.AgentText != "" && st.AgentActiveAt != "" {
 		if t, err := time.Parse(time.RFC3339Nano, st.AgentActiveAt); err == nil && ui.now.Sub(t) < 4*time.Second {
-			add(sgrBar, " agent> "+printable(st.AgentText)+" ")
+			who := "agent"
+			if st.Agents > 1 && st.AgentLabel != "" {
+				// Several agents: say which one typed.
+				who = "agent " + clip(st.AgentLabel, 24)
+			}
+			add(sgrBar, " "+who+"> "+printable(st.AgentText)+" ")
 		}
 	}
 	if ui.prefix {

@@ -50,7 +50,11 @@ type Model struct {
 	private    bool
 	privPerson bool
 	privSecret bool
-	frozen     *frozenView
+	// privHost: an agent runs on the session's terminal (host.go). What
+	// it draws there (its conversation, its permission prompts) is no
+	// agent's to read, also after it exits.
+	privHost bool
+	frozen   *frozenView
 	// Private mode taint lives in the emulator's cells (taintMark, see
 	// markCell): every cell of a row that shows text written during
 	// private mode carries the mark. The emulator moves cells with their
@@ -334,7 +338,7 @@ func (m *Model) SetPrivate(on bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.privPerson = on
-	m.setHiddenLocked(m.privPerson || m.privSecret)
+	m.setHiddenLocked(m.hiddenLocked())
 }
 
 // SetSecretInput hides the screen from agents while a secret prompt is
@@ -346,8 +350,22 @@ func (m *Model) SetSecretInput(on bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.privSecret = on
-	m.setHiddenLocked(m.privPerson || m.privSecret)
+	m.setHiddenLocked(m.hiddenLocked())
 }
+
+// SetHostHidden hides the screen from agents while the session's
+// terminal hosts an agent, as private mode does: rows written meanwhile
+// read [private] afterwards, so the hosted agent's conversation and
+// prompts stay out of every agent's reads once the session is reachable
+// again.
+func (m *Model) SetHostHidden(on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.privHost = on
+	m.setHiddenLocked(m.hiddenLocked())
+}
+
+func (m *Model) hiddenLocked() bool { return m.privPerson || m.privSecret || m.privHost }
 
 // setHiddenLocked freezes the agent's view and starts marking rows, or
 // stops.

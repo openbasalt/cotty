@@ -82,6 +82,11 @@ it is not proof against a program that already runs with all your rights,
 which can start a confined MCP server for itself. What each level stops,
 case by case, is in docs/security.md.
 
+Which sessions an agent reaches is enforced by the broker for confined
+agents only: `cotty agent` records the binding where the agent cannot
+change it. An agent started without `cotty agent` (weak) can reach every
+shared session; `--require-confined` keeps such agents out.
+
 ## Requirements
 
 - Linux with user namespaces and Landlock (kernel 6.12 or later
@@ -126,9 +131,15 @@ programs and forgets every tag, registration and protection.
 ## Quick start
 
 ```
-cotty new --ai --name work          # a shared session, you are attached
-cotty agent -- claude               # in another terminal: the agent, confined
+cotty new --ai --name work                 # a shared session, you are attached
+cotty agent --session work -- claude       # in another terminal: the agent, confined
 ```
+
+`--session` names the sessions the agent may use (repeat it for more, or
+`--all-sessions`); without it the agent reaches no session. A session
+whose terminal runs an agent (you started `cotty agent` or an agent CLI
+in it) is out of every agent's reach while that agent runs, so start the
+agent in a terminal of its own, or in a session you do not share with it.
 
 Inside the agent, the `cotty` MCP tools (`term_read`, `term_run`,
 `term_type`, `term_wait` and others) act on the shared session. Press
