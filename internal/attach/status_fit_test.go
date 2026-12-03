@@ -92,6 +92,21 @@ func TestStatusTruncationPriority(t *testing.T) {
 		!strings.Contains(line, "started by agent") || !strings.Contains(line, "1 unconfined agent") {
 		t.Errorf("amber lock at 110: %q", line)
 	}
+	// The keyboard request outlives the held keyboard note and what the
+	// agent typed (80 columns, after a resize in the integration test).
+	held.AgentText, held.AgentActiveAt = "echo released-c-$((40+2))", now.UTC().Format(time.RFC3339Nano)
+	if line := stripSGR(renderStatus(statusSegments(held, uiState{session: "itd6c68378", now: now}), 80)); !strings.Contains(line, "agent asks for the keyboard") ||
+		!strings.Contains(line, "1 unconfined agent") {
+		t.Errorf("keyboard request at 80: %q", line)
+	}
+	// The line the person approves keeps its text; what the agent typed
+	// goes first.
+	confirm := proto.Status{State: proto.State{Shared: true, Agents: 1, Assurance: proto.AssuranceWeak,
+		PendingConfirmation: &proto.Confirmation{Line: "$ echo confirmed-$((2+3))", Typed: "echo confirmed-$((2+3))"}}, WeakAgents: 1,
+		AgentText: "echo confirmed-$((2+3))", AgentActiveAt: now.UTC().Format(time.RFC3339Nano)}
+	if line := stripSGR(renderStatus(statusSegments(confirm, uiState{session: "it0784bc18", now: now}), 110)); !strings.Contains(line, "agent wants to run: $ echo confirmed-$((2+3)) (^] y / ^] n)") {
+		t.Errorf("pending line at 110: %q", line)
+	}
 	// Narrow: the session name alone still shows.
 	if line := stripSGR(renderStatus(statusSegments(st, ui), 16)); !strings.HasPrefix(line, " cotty:trabalho ") {
 		t.Errorf("width 16: %q", line)

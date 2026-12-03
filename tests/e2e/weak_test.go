@@ -54,8 +54,11 @@ func TestAgentFromUntrustedBinary(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(work) })
 	logPath := filepath.Join(work, "mcp.log")
+	// The agent drops COTTY_AGENT_SESSIONS, which any agent can do: it is
+	// only a hint for cotty mcp, and the brokers are what enforce a
+	// binding (here they cannot).
 	argv := []string{bin, "agent", "--quiet", "--no-mcp", "--session", name, "--project", work, "--",
-		cottyBin(t), "mcp", "--log", logPath}
+		"/usr/bin/env", "-u", "COTTY_AGENT_SESSIONS", cottyBin(t), "mcp", "--log", logPath}
 	c := startMCPCmd(t, argv, logPath)
 
 	// The start warning, even with --quiet.
@@ -66,8 +69,9 @@ func TestAgentFromUntrustedBinary(t *testing.T) {
 		t.Errorf("warning not printed exactly once:\n%s", stderr)
 	}
 
-	// The session sees the agent, weak, for the true reason.
-	c.mustTool("term_sessions", nil, name)
+	// The session sees the agent, weak, for the true reason (the agent
+	// connects on its first read).
+	c.mustTool("term_read", map[string]any{"session": name})
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(p.screen()[outerRows-1], "1 agent from an untrusted cotty binary") {
 		if time.Now().After(deadline) {

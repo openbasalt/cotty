@@ -30,6 +30,9 @@ type segment struct {
 	// or cut when the line does not fit ("" when there is none).
 	short string
 	prio  int
+	// keep orders the prioHigh segments when they are dropped: the lowest
+	// goes first.
+	keep int
 	// name marks the session name, which keeps its room first.
 	name bool
 	// right marks the last segment (agents and assurance), drawn right
@@ -63,6 +66,11 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 	var segs []segment
 	add := func(prio int, sgr, text, short string) {
 		segs = append(segs, segment{sgr: sgr, text: text, short: short, prio: prio})
+	}
+	// note adds a prioHigh segment that is dropped after those of a lower
+	// keep.
+	note := func(keep int, sgr, text, short string) {
+		segs = append(segs, segment{sgr: sgr, text: text, short: short, prio: prioHigh, keep: keep})
 	}
 	// The oldest attach request comes first, as one bounded segment, so
 	// many requests (or long names) cannot push it, or the lock, out of
@@ -122,22 +130,23 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 	}
 	if st.PendingConfirmation != nil {
 		pc := st.PendingConfirmation
+		// No short form: the person approves what the line shows, so the
+		// line is only ever cut, never left out.
 		if pc.Mismatch {
 			// The line on screen does not end with what the agent sent:
 			// show the agent's own text and advise to deny.
-			add(prioMust, sgrAlert, " agent typed: "+printable(pc.Typed)+" but the line shows: "+printable(pc.Line)+" (^] n) ",
-				" agent line differs (^] n) ")
+			add(prioMust, sgrAlert, " agent typed: "+printable(pc.Typed)+" but the line shows: "+printable(pc.Line)+" (^] n) ", "")
 		} else {
-			add(prioMust, sgrAsk, " agent wants to run: "+printable(pc.Line)+" (^] y / ^] n) ", " agent wants to run (^] y / ^] n) ")
+			add(prioMust, sgrAsk, " agent wants to run: "+printable(pc.Line)+" (^] y / ^] n) ", "")
 		}
 	}
 	if st.Keyboard == proto.KeyboardHeld {
-		add(prioHigh, sgrHeld, " KEYBOARD: you ", "")
+		note(3, sgrHeld, " KEYBOARD: you ", "")
 	}
 	if st.AgentRequestsKeyboard {
 		// Shown while the person holds the keyboard too: that is exactly
 		// when the agent needs it.
-		add(prioHigh, sgrAsk, " agent asks for the keyboard (^] k gives it) ", " agent asks for the keyboard ")
+		note(5, sgrAsk, " agent asks for the keyboard (^] k gives it) ", " agent asks for the keyboard ")
 	}
 	// Weak agents, by why they are weak (proto.Weak*): an agent that
 	// cotty agent started can be weak too, and the person must not be told
@@ -156,14 +165,14 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 			" "+plural(st.WeakNoLandlock, "weak agent")+" ")
 	}
 	if st.RefusedAgents > 0 {
-		add(prioHigh, sgrAsk, " refused "+plural(st.RefusedAgents, "unconfined agent")+" ", " refused "+itoa(st.RefusedAgents)+" ")
+		note(2, sgrAsk, " refused "+plural(st.RefusedAgents, "unconfined agent")+" ", " refused "+itoa(st.RefusedAgents)+" ")
 	}
 	if st.KeyPending != "" {
 		// The person's key waits for its next key at the shell prompt:
 		// agents are refused until it is finished (an agent's first
 		// character would complete it). Before the agent segments: it is
 		// what blocks them.
-		add(prioHigh, sgrAsk, " "+clip(st.KeyPending, 12)+" pending (^C) ", "")
+		note(4, sgrAsk, " "+clip(st.KeyPending, 12)+" pending (^C) ", "")
 	}
 	if st.HostsAgent {
 		add(prioLow, sgrDim, " runs an agent: hidden from agents ", " runs an agent ")
@@ -177,11 +186,11 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 			}
 			// What the agent just typed is how the person follows it: kept
 			// before the hosting note, shortened before it goes.
-			add(prioHigh, sgrBar, " "+who+"> "+printable(st.AgentText)+" ", " "+who+"> "+clip(st.AgentText, 24)+" ")
+			note(1, sgrBar, " "+who+"> "+printable(st.AgentText)+" ", " "+who+"> "+clip(st.AgentText, 24)+" ")
 		}
 	}
 	if ui.prefix {
-		add(prioHigh, sgrAsk, " ^] ... k p y n a x s c d ? ", " ^] ? help ")
+		note(6, sgrAsk, " ^] ... k p y n a x s c d ? ", " ^] ? help ")
 	}
 	if ui.message != "" && ui.now.Before(ui.msgUntil) {
 		// A note the person asked for (help, the reattach code) or an
@@ -263,7 +272,9 @@ func renderStatus(segs []segment, width int) string {
 //  3. the right segment is dropped;
 //  4. prioMust segments (the session name and the alerts) take their
 //     short form;
-//  5. the other prioHigh segments are dropped;
+//  5. the other prioHigh segments are dropped, by their keep: what the
+//     agent typed first, then refused agents, the held keyboard, a
+//     pending key, the agent's keyboard request and the hotkey help;
 //  6. the session name keeps its room first and the alerts share the
 //     rest, each cut to its share (a narrow alert keeps its whole text,
 //     and what it does not use goes to the others); a share under two
@@ -307,13 +318,29 @@ func fitSegments(in []segment, width int) []segment {
 			}
 		}
 	}
+	// dropNotes drops prioHigh segments, the lowest keep first (the last
+	// one among equals).
+	dropNotes := func() {
+		for total() > width {
+			at := -1
+			for i := len(segs) - 1; i >= 0; i-- {
+				if !gone[i] && segs[i].prio == prioHigh && (at < 0 || segs[i].keep < segs[at].keep) {
+					at = i
+				}
+			}
+			if at < 0 {
+				return
+			}
+			gone[at] = true
+		}
+	}
 	low := func(s segment) bool { return s.prio == prioLow }
 	high := func(s segment) bool { return s.prio == prioHigh }
 	right := func(s segment) bool { return s.right }
 	must := func(s segment) bool { return s.prio == prioMust }
 	for _, step := range []func(){
 		func() { shorten(low) }, func() { drop(low) }, func() { shorten(high) }, func() { drop(right) },
-		func() { shorten(must) }, func() { drop(high) },
+		func() { shorten(must) }, dropNotes,
 	} {
 		if total() <= width {
 			return kept()

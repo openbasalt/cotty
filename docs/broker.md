@@ -196,9 +196,11 @@ shortens to the assurance alone and then goes; then the alerts (attach
 request, lock, private mode, a pending agent line, weak agents, a note
 you asked for such as the reattach code) take short forms that keep
 their main facts (a lock on a program that is not a system one, or that
-the agent started); then the remaining notes go; last the session name
-and the alerts are cut, sharing the width, the session name served
-first.
+the agent started; a pending agent line has no short form, the line you
+approve is never left out); then the remaining notes go, what the agent
+typed first and the agent's keyboard request and the hotkey help last;
+last the session name and the alerts are cut, sharing the width, the
+session name served first.
 
 After the terminal changes size the client repaints the whole screen
 from its own copy of the session, then draws the status line in the new
