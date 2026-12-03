@@ -24,8 +24,13 @@ package confine
 //     runs: creating one would redirect git to a config the agent wrote,
 //     and a file cannot be pre-created there (git would then refuse to
 //     work), so the launcher stops the agent instead (gitwatch_linux.go);
-//   - a project without .git gets an empty read-only .git directory, so
-//     `git init` inside cannot plant hooks (opt out: --allow-git-init);
+//   - a project without .git is watched while the agent runs: a .git
+//     created at its top (`git init`, a gitfile, a link, a directory
+//     moved in) is removed and the agent stopped, so the person's git
+//     never uses hooks or config the agent planted there (opt out:
+//     --allow-git-init). Nothing is created in its place: a .git
+//     placeholder would make the agent's tools take the project for a
+//     repository (gitwatch_linux.go);
 //   - nested repositories (a .git below the project root, to a bounded
 //     depth, vendored dependency directories skipped) and the submodule
 //     paths .gitmodules names are protected like the top one; ones the
@@ -83,7 +88,7 @@ type gitGuard struct {
 	binds     []Bind
 	byPath    map[string]int // target -> index in binds
 	watch     []string       // git directories without commondir
-	initGuard string         // the empty read-only .git of a project without one
+	initWatch string         // a project without .git, watched for one appearing
 	created   []string       // placeholders created outside
 	notes     []string
 	refusals  []string        // reasons the launch must not go on
@@ -260,21 +265,23 @@ func makePlaceholder(p string, dir bool, content string) error {
 func (g *gitGuard) protectProject(allowInit bool, globalConfigs []string) []string {
 	top := filepath.Join(g.project, ".git")
 	fi, err := os.Lstat(top)
-	// An empty .git directory is the placeholder of an earlier run (or of
-	// the run before the re-execution under systemd-run).
-	empty := err == nil && fi.IsDir() && dirEmpty(top)
 	switch {
-	case (os.IsNotExist(err) || empty) && !allowInit:
-		// An empty read-only .git: git inside finds no repository here, and
-		// `git init` cannot create one that the person's git would use.
-		if !g.dryRun && !empty {
-			if err := os.Mkdir(top, 0o700); err != nil && !os.IsExist(err) {
-				g.notes = append(g.notes, "cannot create an empty .git to keep `git init` out: "+err.Error())
-			}
+	case os.IsNotExist(err) && !allowInit:
+		// No repository: nothing is created (an empty .git would make the
+		// agent's tools believe they are in one); the launcher watches the
+		// project for a .git appearing instead.
+		g.initWatch = g.project
+	case err == nil && fi.IsDir() && dirEmpty(top):
+		if allowInit {
+			break
 		}
+		// An empty .git: git finds no repository here, but anything the
+		// agent put in it would be used. Left by an older cotty (it placed
+		// one for the run) or by someone else: keep it as it is, read-only.
 		g.addBind(Bind{Source: top, Target: top, RW: false, Dir: true, Why: "git"})
-		g.initGuard = top
-	case err == nil && !empty:
+		g.notes = append(g.notes, top+" is an empty directory: tools may take the project for a git repository; "+
+			"cotty keeps it read-only for the run. Remove it (rmdir) when no agent runs there, unless you made it")
+	case err == nil:
 		g.protectEntry(g.project, globalConfigs)
 	}
 	found, deep, truncated := scanGitTree(g.project)

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `cotty agent` no longer places an empty `.git` in a project without
+  one. Agent tools took the project for a repository (Claude Code opened
+  a diff panel that only said "Diff unavailable") while git said it was
+  not one. The launcher now watches the project's top directory instead:
+  a `.git` the agent creates there is moved aside to
+  `.git.cotty-quarantine-XXXXXXXX` and the agent is stopped, as with a
+  planted `commondir`. A `git init` you run yourself in the shared
+  session while an agent runs is treated the same way; move it back, or
+  use `--allow-git-init`.
 - Confirm policy: agent text may no longer hold any `!`. A `!` before a
   blank, `=` or `(` was allowed, and the editing keys agents keep turned
   it into a history reference afterwards (`echo ! `, Backspace, `-2`):

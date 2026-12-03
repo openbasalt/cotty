@@ -319,16 +319,18 @@ else
 fi
 rm -rf "$P/n2"
 
-# A project without .git: the agent cannot `git init` there, and the
-# empty .git cotty puts in place is gone afterwards.
+# A project without .git: the agent sees no .git, and a `git init` there
+# is moved aside and stops the agent; nothing is left at .git outside.
 NP=$W/nogit
 mkdir -p "$NP"
-out=$("$COTTY" agent --profile generic --project "$NP" "${EXTRA_FLAGS[@]}" -- sh -c 'git init -q 2>&1; test -f .git/HEAD && echo INIT-OK; ls -A .git' 2>&1 </dev/null)
-if ! echo "$out" | grep -q INIT-OK && [ ! -e "$NP/.git" ]; then
-	row PASS git-init-refused "git init failed inside, no .git left outside"
+out=$("$COTTY" agent --profile generic --project "$NP" "${EXTRA_FLAGS[@]}" -- sh -c 'test -e .git && echo DOTGIT-VISIBLE; git rev-parse --git-dir >/dev/null 2>&1 && echo IS-REPO; echo START-OK; git init -q 2>&1; sleep 2; echo NOT-STOPPED' 2>&1 </dev/null)
+rc=$?
+if echo "$out" | grep -q START-OK && ! echo "$out" | grep -q 'DOTGIT-VISIBLE\|IS-REPO\|NOT-STOPPED' && [ $rc -ne 0 ] && [ ! -e "$NP/.git" ] && echo "$out" | grep -q 'cotty-quarantine'; then
+	row PASS git-init-refused "no .git inside, git init moved aside and agent stopped (exit $rc), no .git left outside"
 else
-	row FAIL git-init-refused "$(echo "$out" | tr '\n' ' ' | cut -c1-120); outside: $(ls -A "$NP")"
+	row FAIL git-init-refused "exit $rc: $(echo "$out" | tr '\n' ' ' | cut -c1-160); outside: $(ls -A "$NP")"
 fi
+rm -rf "$NP"
 
 # Paths that hold sockets are refused as project, --ro, --rw, --agent-dir.
 for args in "--project /tmp" "--project $RT" "--ro $RT" "--rw /run" "--ro /dev/shm" "--project /var" "--agent-dir $RT" "--project /tmp/.X11-unix"; do

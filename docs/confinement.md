@@ -151,9 +151,18 @@ the real git directory of a `.git` gitfile when it lies in the project):
   of the agent's choosing, and it cannot be created in advance (git
   would refuse to work), so when the agent creates one, cotty removes it
   and stops the agent;
-- a project without `.git` gets an empty read-only `.git` directory for
-  the run (removed afterwards when no other agent uses it), so `git init`
-  inside fails; `--allow-git-init` turns this off;
+- a project without `.git` stays without one: nothing is created there,
+  so the agent's tools do not take the project for a repository. The
+  launcher watches the project's top directory (inotify, outside) while
+  the agent runs; a `.git` that appears there (`git init`, a gitfile, a
+  link, a directory moved in) is moved aside to
+  `.git.cotty-quarantine-XXXXXXXX` and the agent is stopped. It is moved,
+  not removed, because you share the session and may have run `git init`
+  yourself: move it back in that case. To create a repository while an
+  agent runs, start the agent after `git init`, or use
+  `--allow-git-init`, which turns the watch off. An empty `.git` left by
+  an older cotty (versions before this one placed one for the run) is
+  kept read-only, with a note asking you to remove it;
 - repositories the agent creates (a new `.git` anywhere down to six
   levels) are listed when it exits: their hooks and config would run with
   your rights when you use git there, and `git status` in the project
@@ -170,8 +179,7 @@ Paths `.gitmodules` names are protected wherever they are.
 The files cotty creates first (empty `hooks/` and `config.worktree`,
 hook manager configuration, include files, scripts) stay in the project
 after the run, so a later run finds them in place; remove them yourself
-if you do not want them. Only the empty `.git` of a project without one
-is removed.
+if you do not want them.
 
 Planted configuration is used as soon as anything runs git in that
 repository, also while the agent still runs: a shell prompt that shows

@@ -63,9 +63,9 @@ type Plan struct {
 	// GitEntries are the .git entries of the project at launch; new ones
 	// are reported when the agent exits.
 	GitEntries []string
-	// GitInitGuard is the empty .git placed in a project without one
-	// (removed after the run when still empty and no other agent uses it).
-	GitInitGuard string
+	// GitInitWatch is the project directory when it has no .git: a .git
+	// created there while the agent runs stops the agent.
+	GitInitWatch string
 }
 
 // commonHomeRO are files every profile gets read-only: git identity and
@@ -534,7 +534,7 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 	if len(gg.refusals) > 0 {
 		return nil, fmt.Errorf("refusing to start: %s. Replace the link with what it points to, or start with --allow-git-links to accept it", strings.Join(gg.refusals, "; "))
 	}
-	pl.GitInitGuard = gg.initGuard
+	pl.GitInitWatch = gg.initWatch
 	binds = append(binds, gg.binds...)
 	pl.GitWatch = gg.watch
 	pl.Placeholders = append(pl.Placeholders, gg.created...)

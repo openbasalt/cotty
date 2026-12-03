@@ -108,24 +108,32 @@ func TestGitGuardNoRepo(t *testing.T) {
 	proj, _ := filepath.EvalSymlinks(t.TempDir())
 	gg := newGitGuard(proj, t.TempDir(), []Bind{{Source: proj, Target: proj, RW: true, Dir: true}}, false)
 	gg.protectProject(false, nil)
-	if b, ok := bindMap(gg.binds)[filepath.Join(proj, ".git")]; !ok || b.RW || gg.initGuard == "" {
-		t.Fatalf("no read-only .git placeholder: %+v", gg.binds)
+	// Nothing is created or bound: the agent's tools must not see a .git;
+	// the launcher watches the project instead.
+	if len(gg.binds) != 0 || gg.initWatch != proj {
+		t.Fatalf("binds %+v, watch %q", gg.binds, gg.initWatch)
 	}
-	if !dirEmpty(filepath.Join(proj, ".git")) {
-		t.Fatal("placeholder not empty")
+	if _, err := os.Lstat(filepath.Join(proj, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("a .git was created: %v", err)
 	}
-	// The second plan (after the re-execution) sees the empty placeholder.
+	// An empty .git left by an older cotty stays, read-only, with a note.
+	if err := os.Mkdir(filepath.Join(proj, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	gg = newGitGuard(proj, t.TempDir(), []Bind{{Source: proj, Target: proj, RW: true, Dir: true}}, false)
 	gg.protectProject(false, nil)
-	if b := bindMap(gg.binds)[filepath.Join(proj, ".git")]; b.RW || gg.initGuard == "" || len(gg.binds) != 1 {
-		t.Fatalf("second plan: %+v", gg.binds)
+	if b, ok := bindMap(gg.binds)[filepath.Join(proj, ".git")]; !ok || b.RW || len(gg.binds) != 1 || gg.initWatch != "" || len(gg.notes) != 1 {
+		t.Fatalf("empty .git: binds %+v, watch %q, notes %v", gg.binds, gg.initWatch, gg.notes)
+	}
+	if !dirEmpty(filepath.Join(proj, ".git")) {
+		t.Fatal("the empty .git was filled")
 	}
 	// Opted out: nothing.
 	proj2, _ := filepath.EvalSymlinks(t.TempDir())
 	gg = newGitGuard(proj2, t.TempDir(), []Bind{{Source: proj2, Target: proj2, RW: true, Dir: true}}, false)
 	gg.protectProject(true, nil)
-	if len(gg.binds) != 0 {
-		t.Fatalf("allow-git-init: %+v", gg.binds)
+	if len(gg.binds) != 0 || gg.initWatch != "" {
+		t.Fatalf("allow-git-init: %+v %q", gg.binds, gg.initWatch)
 	}
 }
 

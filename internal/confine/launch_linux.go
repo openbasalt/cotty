@@ -174,13 +174,6 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 	for _, g := range gaps {
 		fmt.Fprintf(os.Stderr, "cotty agent: gap: %s\n", g)
 	}
-	if pl.GitInitGuard != "" {
-		release, err := holdGitInitGuard(pl.GitInitGuard)
-		if err != nil {
-			return fail("cannot keep the project's empty .git in place: %v", err)
-		}
-		defer release()
-	}
 	specR, specW, err := os.Pipe()
 	if err != nil {
 		return fail("%v", err)
@@ -252,11 +245,14 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 		}
 	}
 	// A commondir file created in a git directory that had none would
-	// point the person's git at a config the agent wrote: stop the agent.
-	tripped := make(chan string, 1)
-	stopWatch, err := watchGitDirs(pl.GitWatch, func(p string) {
+	// point the person's git at a config the agent wrote, and a .git
+	// created in a project that had none would be a repository of the
+	// agent's making: stop the agent.
+	type trip struct{ path, moved string }
+	tripped := make(chan trip, 1)
+	stopWatch, err := watchGitDirs(gitWatchTargets(pl.GitWatch, pl.GitInitWatch), func(p, moved string) {
 		select {
-		case tripped <- p:
+		case tripped <- trip{p, moved}:
 		default:
 		}
 		_ = cmd.Process.Kill()
@@ -309,7 +305,22 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 		_ = os.Remove(filepath.Join("/sys/fs/cgroup", cg))
 	}
 	select {
-	case p := <-tripped:
+	case t := <-tripped:
+		if filepath.Base(t.path) == ".git" {
+			// Taken out of the way again now that no process of the agent
+			// is left: one could have made a new one before the kill.
+			if again := disarm(t.path, true); again != "" && t.moved == "" {
+				t.moved = again
+			}
+			where := "removed it"
+			if t.moved != "" {
+				where = "moved it to " + t.moved
+			}
+			return fail("%s appeared while the agent ran, in a project that had no git repository: its hooks and config would run "+
+				"with your rights when you use git there. cotty %s and stopped the agent. If you created it yourself, move it back; "+
+				"start with --allow-git-init to let an agent create a repository there", t.path, where)
+		}
+		p := t.path
 		return fail("the agent created %s, which would point git at a config of its choosing; cotty removed it and stopped the agent", p)
 	default:
 	}
