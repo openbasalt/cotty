@@ -124,7 +124,8 @@ func PromptCode(wrong bool) (string, error) {
 	}
 	defer tty.Close()
 	if wrong {
-		fmt.Fprintln(tty, "cotty: wrong code")
+		fmt.Fprintln(tty, "cotty: wrong code (a session cannot be reattached without its code; if it is lost, `cotty kill NAME` "+
+			"ends the session while nobody is attached to it)")
 	}
 	fmt.Fprint(tty, "Reattach code (shown at detach, or with ^] c in an attached client): ")
 	old, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)

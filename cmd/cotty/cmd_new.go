@@ -59,7 +59,9 @@ func runNew(args []string) int {
 	paths := session.PathsFor(dir, bf.Name)
 	if c, err := net.DialTimeout("unix", paths.Socket, time.Second); err == nil {
 		_ = c.Close()
-		return fail("session %q already exists", bf.Name)
+		return fail("session %q already exists: attach to it with `cotty attach %s` (asks for its reattach code), "+
+			"or end it with `cotty kill %s` (no code needed while nobody is attached to it); `cotty ls` lists the sessions",
+			bf.Name, bf.Name, bf.Name)
 	}
 	_ = os.Remove(paths.Socket)
 

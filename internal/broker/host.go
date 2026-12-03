@@ -79,6 +79,15 @@ type hostScanner struct {
 	on    bool
 	why   string
 	peers map[int]uint64 // session processes that connected as agents: pid -> start time
+
+	// Agents bound to sessions (bound.go): boundAgent verifies an init
+	// stage (peer.BoundAgent), selfPidNS is the broker's pid namespace,
+	// notInit remembers processes that can never be an init stage, and
+	// found is what the last scan found (every binding, any session).
+	boundAgent func(pid int) (peer.AgentID, string)
+	selfPidNS  string
+	notInit    map[procKey]bool
+	found      []peer.AgentID
 }
 
 // procStat is what the scan reads of one process.
@@ -142,6 +151,7 @@ func (h *hostScanner) scan() (bool, string) {
 		all = append(all, st)
 		children[st.ppid] = append(children[st.ppid], pid)
 	}
+	h.found = h.findBound(all)
 	// Descendants of the shell, also those that left its kernel session.
 	desc := map[int]bool{}
 	if h.shellPID > 0 {
@@ -201,7 +211,8 @@ func readProcStat(pid int) (procStat, error) {
 // newHostScanner is called once the shell runs.
 func (b *Broker) newHostScanner() *hostScanner {
 	return &hostScanner{shellPID: b.classifier.ShellPID, shellSID: b.classifier.ShellSID, tty: b.classifier.SessionTTY,
-		self: os.Getpid(), cottyExe: filepath.Base(b.classifier.SelfExe), peers: map[int]uint64{}}
+		self: os.Getpid(), cottyExe: filepath.Base(b.classifier.SelfExe), peers: map[int]uint64{},
+		boundAgent: b.classifier.BoundAgent, selfPidNS: b.classifier.SelfPidNS, notInit: map[procKey]bool{}}
 }
 
 // hostCheck scans the session's processes when the last scan is older
@@ -220,8 +231,10 @@ func (b *Broker) hostCheck(maxAge time.Duration) bool {
 	}
 	on, why := h.scan()
 	h.at, h.on, h.why = time.Now(), on, why
+	found := h.found
 	h.mu.Unlock()
 	b.setHosting(on, why)
+	b.setBound(found)
 	return on
 }
 

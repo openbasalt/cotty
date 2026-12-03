@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/openbasalt/cotty/internal/peer"
 	"github.com/openbasalt/cotty/internal/proto"
 )
 
@@ -260,5 +261,70 @@ func TestConnectVerifierGetsSession(t *testing.T) {
 		PromptCode: func(bool) (string, error) { t.Error("code asked after the guard refused"); return "", nil }})
 	if !errors.Is(err, ErrNotBroker) {
 		t.Fatalf("refused by the guard, yet: %v", err)
+	}
+}
+
+// TestConnectDetached: a detached kill admission passes without a proof
+// only when the client asked for one; when the broker asks for the code
+// (a person is attached) the code is proven as usual.
+func TestConnectDetached(t *testing.T) {
+	noListenerCheck(t)
+	cl, res, err := Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{admitWithout: proto.AuthDetached}), Session: "s",
+		Hello: proto.Hello{Role: proto.RoleControl}, Detached: true,
+		PromptCode: func(bool) (string, error) { t.Error("code asked on a detached admission"); return "", nil }})
+	if err != nil || res.Admission != proto.AuthDetached {
+		t.Fatalf("detached admission refused: %v", err)
+	}
+	_ = cl.Close()
+	// Not asked for: refused like any admission without a proof.
+	_, _, err = Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{admitWithout: proto.AuthDetached}), Session: "s",
+		Hello: proto.Hello{Role: proto.RolePerson}, PromptCode: func(bool) (string, error) { return "K7Q2M-9XWZT", nil }})
+	if !errors.Is(err, ErrNotBroker) {
+		t.Fatalf("detached admission accepted for an attach: %v", err)
+	}
+	// Asked for, but the listener claims another admission without proof.
+	_, _, err = Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{admitWithout: "approval"}), Session: "s",
+		Hello: proto.Hello{Role: proto.RoleControl}, Detached: true})
+	if !errors.Is(err, ErrNotBroker) {
+		t.Fatalf("approval without proof accepted on a detached kill: %v", err)
+	}
+	// A person is attached: the broker asks for the code, which is proven.
+	asked := false
+	cl, res, err = Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{code: "K7Q2M-9XWZT", honest: true}), Session: "s",
+		Hello: proto.Hello{Role: proto.RoleControl}, Detached: true,
+		PromptCode: func(bool) (string, error) { asked = true; return "K7Q2M-9XWZT", nil }})
+	if err != nil || !asked || res.Admission != "code" {
+		t.Fatalf("code path after a detached hello: asked %v, %+v, %v", asked, res, err)
+	}
+	_ = cl.Close()
+}
+
+// TestListenerOtherBinary: a session started by a cotty binary of another
+// name says which binary to use, not only that the listener is not the
+// broker.
+func TestListenerOtherBinary(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"42/cmdline": "/usr/local/bin/cotty\x00__broker\x00-name\x00w\x00",
+		"self/comm":  "cotty-test\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := procRoot
+	procRoot = root
+	t.Cleanup(func() { procRoot = old })
+	err := looksLikeBroker(42, peer.Stat{Comm: "cotty"})
+	if !errors.Is(err, ErrOtherBinary) || !strings.Contains(err.Error(), "run the same command with /usr/local/bin/cotty") ||
+		!strings.Contains(err.Error(), `this is "cotty-test"`) {
+		t.Fatalf("other binary: %v", err)
+	}
+	e := &otherBinaryError{err}
+	if !errors.Is(e, ErrNotBroker) || !errors.Is(e, ErrOtherBinary) || strings.Contains(e.Error(), "not the session's broker") {
+		t.Errorf("wrapped: %v", e)
 	}
 }

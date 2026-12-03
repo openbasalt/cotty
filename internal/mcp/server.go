@@ -220,6 +220,53 @@ func sessionInfo(ctx context.Context, sock string) (proto.Info, error) {
 	return info, err
 }
 
+// binding returns the sessions `cotty agent` bound this agent to
+// (COTTY_AGENT_SESSIONS) and whether that is every shared session; ok is
+// false when the agent was not started by cotty agent (no binding).
+func (s *Server) binding() (names []string, all bool, ok bool) {
+	if s.Bound == nil {
+		return nil, false, false
+	}
+	for _, b := range s.Bound {
+		if b == "*" {
+			all = true
+		} else {
+			names = append(names, b)
+		}
+	}
+	return names, all, true
+}
+
+// hint is what the model should do after an error with this code. Under
+// a cotty agent binding the hints about missing sessions say that the
+// binding, not only the person's sharing, decides what is reachable. They
+// name only the sessions of the agent's own binding.
+func (s *Server) hint(code string) string {
+	names, all, ok := s.binding()
+	if ok && !all {
+		switch code {
+		case errNoSession:
+			if len(names) == 0 {
+				return "You were started by `cotty agent` without any session (--session NAME), so no cotty session is reachable " +
+					"for you. Ask the person to start you again with `cotty agent --session NAME`, and to share that session " +
+					"(`cotty share NAME`, or `cotty new --ai`)."
+			}
+			return "None of the sessions `cotty agent` started you for (" + strings.Join(names, ", ") + ") is shared with agents now. " +
+				"Ask the person to share one of them (`cotty share NAME`). Another session is not reachable for you even when the " +
+				"person shares it: the person has to start you again with `cotty agent --session NAME` for it."
+		case proto.ErrNotBound:
+			started := "without any session"
+			if len(names) > 0 {
+				started = "for " + strings.Join(names, ", ")
+			}
+			return "This session is not in your binding: `cotty agent` started you " + started + ". Sharing a session does not " +
+				"add it; the person has to start you again with `cotty agent --session NAME` for it (or --all-sessions). " +
+				"Until then use the sessions term_sessions lists."
+		}
+	}
+	return hints[code]
+}
+
 // bound reports whether the binding hint lets this agent use a session.
 func (s *Server) bound(name string) bool {
 	if s.Bound == nil {

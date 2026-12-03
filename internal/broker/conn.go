@@ -447,6 +447,9 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 		b.mu.Unlock()
 		return admission{how: "insecure"}, nil
 	}
+	if h.Auth == proto.AuthDetached {
+		return b.admitDetachedLocked(c, h)
+	}
 	if h.Auth != "" && h.Auth != proto.AuthCreator && h.Auth != proto.AuthCode {
 		b.mu.Unlock()
 		return admission{how: h.Auth}, proto.Errorf(proto.ErrBadRequest, "unknown auth %q", h.Auth)
@@ -549,6 +552,43 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 	e.Challenge = b.challengeLocked(c, proto.AuthCode)
 	b.mu.Unlock()
 	return admission{how: "code"}, e
+}
+
+// admitDetachedLocked admits a control connection that may only end the
+// session, without the reattach code, while no person is attached (issue
+// #19: a person who closed the terminal without noting the code could not
+// end the session, nor start a new one under its name). It is called with
+// b.mu held and releases it.
+//
+// The peer already passed the person classification (hello): the same
+// uid, user and pid namespaces as the broker, the broker's own trusted
+// binary at a controlling terminal outside every cotty session, not in an
+// agent cgroup, not tagged by the guard, not an agent SELinux domain.
+// Every process that passes it can already end the session with a signal
+// to the broker (same uid, same namespaces; the guard's task_kill rule
+// stops only tagged processes, which this classification refuses), so the
+// path gives no process a way to end a session it did not have. A
+// confined agent never gets here: the session socket is not in its view,
+// and its namespaces and seccomp filter fail the classification anyway.
+// What the reattach code protects, the person's role (the unmasked
+// screen, the keyboard), stays behind the code: this connection may call
+// info and kill, nothing else.
+//
+// While a person is attached the code is asked for as before: the person
+// can end the session from there, or show the code with ^] c.
+func (b *Broker) admitDetachedLocked(c *conn, h proto.Hello) (admission, *proto.Error) {
+	if h.Role != proto.RoleControl {
+		b.mu.Unlock()
+		return admission{how: "detached"}, proto.Errorf(proto.ErrBadRequest, "auth detached is for control connections only")
+	}
+	if b.countLocked(proto.RolePerson) > 0 {
+		e := proto.Errorf(proto.ErrCodeRequired, "a person is attached to session %s: end it from there, or enter the reattach code (^] c shows it there)", b.cfg.Name)
+		e.Challenge = b.challengeLocked(c, proto.AuthCode)
+		b.mu.Unlock()
+		return admission{how: "code"}, e
+	}
+	b.mu.Unlock()
+	return admission{how: proto.AuthDetached}, nil
 }
 
 // approve asks the attached persons to approve connection c (after it
@@ -829,6 +869,11 @@ func (b *Broker) handle(c *conn, r proto.Request) {
 		}
 		return
 	}
+	if c.admission == proto.AuthDetached && r.Op != "info" && r.Op != "kill" {
+		// Admitted without the code to end a detached session: nothing else.
+		c.reply(r.ID, nil, proto.Errorf(proto.ErrForbidden, "op %q needs the reattach code; this connection may only end the session", r.Op))
+		return
+	}
 	if c.role == proto.RoleAgent && b.hostCheck(hostFresh) {
 		// An agent started on the session's terminal since this agent
 		// connected: nothing more for it here.
@@ -846,7 +891,12 @@ func (b *Broker) handle(c *conn, r proto.Request) {
 func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 	switch r.Op {
 	case "info":
-		return b.info(), nil
+		info := b.info()
+		if c.role != proto.RolePerson && c.role != proto.RoleControl && !(c.role == proto.RoleInfo && c.verdict.Person) {
+			// Agents are not told about other agents bound to the session.
+			info.IdleAgents = 0
+		}
+		return info, nil
 	case "state":
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -1067,6 +1117,17 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 		}
 		return map[string]string{"code": code}, nil
 	case "kill":
+		if c.admission == proto.AuthDetached {
+			b.mu.Lock()
+			persons := b.countLocked(proto.RolePerson)
+			b.mu.Unlock()
+			if persons > 0 {
+				// A person attached (with the code) since this connection
+				// was admitted.
+				return nil, proto.Errorf(proto.ErrForbidden, "a person attached to session %s meanwhile: end it from there, or use the reattach code", b.cfg.Name)
+			}
+			b.logf("ended without the reattach code by pid %d (%s, %s): no person was attached", c.info.PID, c.info.Exe, c.info.TTY)
+		}
 		b.kill()
 		return nil, nil
 	}
@@ -1124,7 +1185,8 @@ func (b *Broker) info() proto.Info {
 	rows, cols := b.model.Size()
 	return proto.Info{Session: b.cfg.Name, Created: b.created.UTC().Format(time.RFC3339),
 		BrokerPID: b.selfPID(), Shared: b.shared, Policy: b.cfg.Policy,
-		Persons: b.countLocked(proto.RolePerson), Agents: b.countLocked(proto.RoleAgent), Rows: rows, Cols: cols,
+		Persons: b.countLocked(proto.RolePerson), Agents: b.countLocked(proto.RoleAgent), IdleAgents: b.idleAgentsLocked(),
+		Rows: rows, Cols: cols,
 		Assurance: b.assuranceLocked(), AssuranceReason: b.assuranceReasonLocked()}
 }
 

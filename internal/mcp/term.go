@@ -92,9 +92,11 @@ func (s *Server) termSessions(ctx context.Context) result {
 		return errResult(err)
 	}
 	if len(list) == 0 {
-		if s.Bound != nil && len(s.Bound) == 0 {
-			return result{status: "sessions=0", text: "You were started by `cotty agent` without any session in your binding, " +
-				"so no cotty session is visible to you. Ask the person to restart you with `cotty agent --session NAME`."}
+		if _, all, ok := s.binding(); ok && !all {
+			// Bound by cotty agent: the person's sharing is not what is
+			// missing, or not all of it (review 2026-12-03: an agent told
+			// the person to share a session that was shared already).
+			return result{status: "sessions=0", text: s.hint(errNoSession)}
 		}
 		return result{status: "sessions=0", text: "No terminal session is shared with agents. " + hints[errNoSession]}
 	}
@@ -111,6 +113,10 @@ func (s *Server) termSessions(ctx context.Context) result {
 	}
 	if len(list) > 1 && s.Session == "" {
 		b.WriteString("Pass session to the other tools.\n")
+	}
+	if _, all, ok := s.binding(); ok && !all {
+		b.WriteString("Only the sessions `cotty agent` started you for are listed. Another session is not reachable for you even when " +
+			"the person shares it: the person has to start you again with `cotty agent --session NAME` for it.\n")
 	}
 	return result{status: fmt.Sprintf("sessions=%d", len(list)), text: strings.TrimRight(b.String(), "\n")}
 }

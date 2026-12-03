@@ -191,3 +191,54 @@ func TestLaunchWeakKind(t *testing.T) {
 		})
 	}
 }
+
+// TestBoundAgent: the init stage of a cotty agent run is found from the
+// kernel's view alone, with its binding; forgeries are not.
+func TestBoundAgent(t *testing.T) {
+	bound := func() []fakeTask {
+		ts := launchTree()
+		ts[1].argv = append([]string{"/proc/self/exe", InitStage}, InitArgs([]string{"work"}, false, "claude")...)
+		return ts
+	}
+	useProc(t, bound())
+	c := classifier()
+	id, why := c.BoundAgent(701)
+	if why != "" {
+		t.Fatalf("real init stage refused: %s", why)
+	}
+	if id.Label != "claude 701" || id.InitPID != 701 || id.InitStart != 110 || !id.Binding.Allows("work") || id.Binding.Allows("other") {
+		t.Errorf("identity: %+v", id)
+	}
+	for _, pid := range []int{700, 702, 703} {
+		if _, why := c.BoundAgent(pid); why == "" {
+			t.Errorf("pid %d taken for an init stage", pid)
+		}
+	}
+	cases := map[string]func(ts []fakeTask, c *Classifier){
+		// unshare -Upf --map-current-user cotty __cotty-confine-init by
+		// a program of the user: the parent is not cotty agent.
+		"parent not launcher": func(ts []fakeTask, _ *Classifier) {
+			ts[0].exe, ts[0].argv = "/usr/bin/unshare", []string{"unshare", "-Upf", "cotty"}
+		},
+		"parent other cotty command": func(ts []fakeTask, _ *Classifier) { ts[0].argv = []string{"cotty", "mcp"} },
+		"parent in other namespace":  func(ts []fakeTask, _ *Classifier) { ts[0].user = "user:[5]" },
+		"init not pid 1":             func(ts []fakeTask, _ *Classifier) { ts[1].nspid = "701\t2" },
+		"init in broker pidns":       func(ts []fakeTask, _ *Classifier) { ts[1].pns = "pid:[2]" },
+		"init exe copy":              func(ts []fakeTask, _ *Classifier) { ts[1].exe = "/home/u/bin/cotty" },
+		"init argv":                  func(ts []fakeTask, _ *Classifier) { ts[1].argv = []string{"cotty", "agent"} },
+		"launcher younger":           func(ts []fakeTask, _ *Classifier) { ts[0].start = 200 },
+		"untrusted binary":           func(_ []fakeTask, c *Classifier) { c.ExeTrusted = false },
+		"no landlock":                func(_ []fakeTask, c *Classifier) { c.LandlockABI = 0 },
+	}
+	for name, mod := range cases {
+		t.Run(name, func(t *testing.T) {
+			ts := bound()
+			c := classifier()
+			mod(ts, c)
+			useProc(t, ts)
+			if id, why := c.BoundAgent(701); why == "" {
+				t.Errorf("accepted: %+v", id)
+			}
+		})
+	}
+}

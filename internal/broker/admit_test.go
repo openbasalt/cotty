@@ -324,3 +324,46 @@ func TestSecondBrokerStartsNoShell(t *testing.T) {
 		t.Fatal("the second broker started its shell")
 	}
 }
+
+// TestAdmitDetached (issue #19): with nobody attached, a peer classified
+// as a person may end the session without the reattach code, and do
+// nothing else; with a person attached the code is asked for as before.
+func TestAdmitDetached(t *testing.T) {
+	b := testBroker(t)
+	c := testConn(os.Getpid(), 0x8821)
+	h := proto.Hello{Role: proto.RoleControl, Auth: proto.AuthDetached, Nonce: proto.NewNonce()}
+	adm, perr := b.admit(c, h)
+	if perr != nil || adm.how != proto.AuthDetached || adm.serverProof != "" {
+		t.Fatalf("detached kill with nobody attached: %+v %+v", adm, perr)
+	}
+	// Only for control connections.
+	if _, perr := b.admit(testConn(os.Getpid(), 0x8822), proto.Hello{Role: proto.RolePerson, Auth: proto.AuthDetached, Nonce: proto.NewNonce()}); perr == nil || perr.Code != proto.ErrBadRequest {
+		t.Errorf("person role without the code: %+v", perr)
+	}
+	// The connection may call info and kill only.
+	c.role, c.admission, c.b = proto.RoleControl, adm.how, b
+	c.out = make(chan outFrame, 8)
+	for _, op := range []string{"share", "code"} {
+		b.handle(c, proto.Request{ID: 1, Op: op})
+		f := <-c.out
+		if !strings.Contains(string(f.b), proto.ErrForbidden) {
+			t.Errorf("%s on a detached kill connection: %s", op, f.b)
+		}
+	}
+	if _, perr := b.op(c, proto.Request{Op: "kill"}); perr != nil {
+		t.Errorf("kill: %+v", perr)
+	}
+	// A person attaches: the code is required, and an admitted detached
+	// connection may no longer kill.
+	p := testConn(os.Getpid(), 0x8823)
+	p.role = proto.RolePerson
+	b.register(p)
+	if _, perr := b.op(c, proto.Request{Op: "kill"}); perr == nil || perr.Code != proto.ErrForbidden {
+		t.Errorf("kill after a person attached: %+v", perr)
+	}
+	_, perr = b.admit(testConn(os.Getpid(), 0x8824), h)
+	if perr == nil || perr.Code != proto.ErrCodeRequired || perr.Challenge == nil || perr.Challenge.Kind != proto.AuthCode ||
+		!strings.Contains(perr.Message, "a person is attached") {
+		t.Errorf("with a person attached: want code_required, got %+v", perr)
+	}
+}

@@ -148,7 +148,7 @@ func (s *Server) dispatch(ctx context.Context, req rpcReq) {
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "cotty", "title": "cotty shared terminal", "version": s.version()},
-			"instructions":    serverInstructions,
+			"instructions":    s.instructions(),
 		}, nil)
 	case "notifications/initialized":
 	case "ping":
@@ -179,3 +179,19 @@ const serverInstructions = "cotty is a real terminal that you share with a perso
 	"then call term_wait with for=secret_ended; never try to type, guess or ask for a secret. " +
 	"Your input is refused while the person is typing, while they hold the keyboard, during a secret prompt and in private mode; " +
 	"every error says what to do instead. Known secrets appear as [masked:NAME] and rows from private mode as [private]."
+
+// instructions is serverInstructions plus, under `cotty agent`, the
+// sessions this agent was started for: only those are reachable, and
+// sharing another one does not change that.
+func (s *Server) instructions() string {
+	names, all, ok := s.binding()
+	switch {
+	case !ok || all:
+		return serverInstructions
+	case len(names) == 0:
+		return serverInstructions + " You were started by cotty agent without any session (--session NAME), so no cotty session is " +
+			"reachable for you; the person has to start you again with --session NAME."
+	}
+	return serverInstructions + " You were started by cotty agent for the sessions " + strings.Join(names, ", ") +
+		": only those are reachable. Another session needs a new start with --session NAME; sharing it is not enough."
+}

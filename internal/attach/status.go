@@ -180,8 +180,8 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 	if st.AgentText != "" && st.AgentActiveAt != "" {
 		if t, err := time.Parse(time.RFC3339Nano, st.AgentActiveAt); err == nil && ui.now.Sub(t) < 4*time.Second {
 			who := "agent"
-			if st.Agents > 1 && st.AgentLabel != "" {
-				// Several agents: say which one typed.
+			if st.Agents+st.IdleAgents > 1 && st.AgentLabel != "" {
+				// Several agents (connected or bound): say which one typed.
 				who = "agent " + clip(st.AgentLabel, 24)
 			}
 			// What the agent just typed is how the person follows it: kept
@@ -197,7 +197,14 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 		// error: kept like an alert.
 		add(prioMust, sgrAsk, " "+ui.message+" ", "")
 	}
-	right := " agents:" + itoa(st.Agents)
+	// Agents that may type: the connected ones and those bound to the
+	// session whose MCP server is not connected yet or dropped its idle
+	// connection (`agents:2 (1 idle)`). Weak agents count only while
+	// connected (docs/broker.md, Status line and hotkeys).
+	right := " agents:" + itoa(st.Agents+st.IdleAgents)
+	if st.IdleAgents > 0 {
+		right += " (" + itoa(st.IdleAgents) + " idle)"
+	}
 	if !st.Shared {
 		right = " not shared"
 	} else if st.RequireConfined {

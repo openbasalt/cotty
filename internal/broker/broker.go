@@ -279,6 +279,11 @@ type Broker struct {
 	// the session. hostWhy names the process found. Guarded by mu.
 	hosting bool
 	hostWhy string
+	// bound are the live `cotty agent` runs bound to this session
+	// (bound.go), boundWatched those whose exit a pidfd watches. Guarded
+	// by mu.
+	bound        []peer.AgentID
+	boundWatched map[procKey]bool
 	// keys follows key sequences at the shell's line editor (keyseq.go).
 	// Guarded by mu.
 	keys keySeq
@@ -336,6 +341,7 @@ func New(cfg Config) (*Broker, error) {
 		probeFlagged:    map[string]time.Time{},
 		replies:         make(chan []byte, 64),
 		hostKick:        make(chan struct{}, 1),
+		boundWatched:    map[procKey]bool{},
 		created:         time.Now(),
 		secretProg:      nil,
 	}
@@ -1802,6 +1808,7 @@ func (b *Broker) statusLocked() proto.Status {
 		st.KeyPending = name
 	}
 	st.HostsAgent = b.hosting
+	st.IdleAgents = b.idleAgentsLocked()
 	return st
 }
 

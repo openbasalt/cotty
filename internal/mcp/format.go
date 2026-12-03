@@ -24,8 +24,9 @@ var hints = map[string]string{
 		"or to start a shared session with `cotty new --ai`.",
 	proto.ErrAgentHost: "This session's terminal runs an agent (maybe you): no agent may read or type there. " +
 		"Do not try to reach it another way; work in a session the person shared for you (term_sessions).",
-	proto.ErrNotBound: "You were started without this session in your binding (`cotty agent --session NAME`). " +
-		"Use the sessions term_sessions lists; if you need this one, ask the person to restart you with --session for it.",
+	proto.ErrNotBound: "You were started by `cotty agent` without this session in your binding. Sharing a session does not add it: " +
+		"the person has to start you again with `cotty agent --session NAME` for it (or --all-sessions). " +
+		"Until then use the sessions term_sessions lists.",
 	proto.ErrKeyPending: "The person pressed a key that starts a sequence (Esc, C-x, C-] or a numeric argument) at the shell prompt, " +
 		"and the shell still waits for the next key: anything you type now would be taken by it and your text would arrive " +
 		"changed. Ask the person to finish the key or press C-c, then try again; do not send keys to clear it yourself.",
@@ -62,7 +63,7 @@ func (s *Server) formatError(ctx context.Context, sess string, e *toolError) str
 	if e.RetryAfterMS > 0 {
 		fmt.Fprintf(&b, "retry_after_ms: %d\n", e.RetryAfterMS)
 	}
-	if h := hints[e.Code]; h != "" {
+	if h := s.hint(e.Code); h != "" {
 		fmt.Fprintf(&b, "what to do: %s\n", h)
 	}
 	if arbitration[e.Code] && sess != "" {

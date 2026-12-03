@@ -263,6 +263,8 @@ type Hello struct {
 	Cols   int    `json:"cols,omitempty"`
 	// Auth asks for admission by a shared secret (AuthCreator or
 	// AuthCode); the secret itself never crosses the socket (auth.go).
+	// AuthDetached asks for a control connection that may only end a
+	// session nobody is attached to.
 	Auth string `json:"auth,omitempty"`
 	// Nonce is the client's fresh nonce for the admission proofs (hex).
 	Nonce string `json:"nonce,omitempty"`
@@ -299,8 +301,15 @@ type Info struct {
 	Policy    string `json:"policy"`
 	Persons   int    `json:"persons"`
 	Agents    int    `json:"agents"`
-	Rows      int    `json:"rows"`
-	Cols      int    `json:"cols"`
+	// IdleAgents counts the agents bound to this session by `cotty agent`
+	// whose launcher runs but whose MCP server is not connected (it
+	// connects at its first tool call and may drop when idle). Only
+	// confined agents, whose binding the broker reads from the trusted
+	// init stage, are counted; a weak agent counts only while connected.
+	// Given to persons and control connections only.
+	IdleAgents int `json:"idle_agents,omitempty"`
+	Rows       int `json:"rows"`
+	Cols       int `json:"cols"`
 	// Assurance and AssuranceReason are the session's (State); empty
 	// from an older broker.
 	Assurance       string `json:"assurance,omitempty"`
@@ -467,6 +476,10 @@ type Status struct {
 	// HostsAgent is true while the session's terminal hosts an agent;
 	// agents cannot reach the session then.
 	HostsAgent bool `json:"hosts_agent,omitempty"`
+	// IdleAgents counts the agents bound to this session that may connect
+	// but are not connected now (Info.IdleAgents); the status line shows
+	// them with the connected ones.
+	IdleAgents int `json:"idle_agents,omitempty"`
 }
 
 // Cursor is a screen cursor.

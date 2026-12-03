@@ -43,9 +43,11 @@ func toolList() []tool {
 	writes := map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
 	return []tool{
 		{Name: "term_sessions", Title: "Shared terminal sessions", Annotations: readOnly,
-			Description: "List the terminal sessions the person shared with agents: name, size, input policy, people and agents attached. " +
-				"Sessions the person did not share are never listed; if none is, ask the person to start one with `cotty new --ai` " +
-				"or to run `cotty share NAME`.",
+			Description: "List the terminal sessions you may use: name, size, input policy, people and agents attached. " +
+				"Only sessions the person shared with agents are listed, and when you were started by `cotty agent`, only those it " +
+				"started you for (--session NAME, or every shared one with --all-sessions); other sessions are neither listed nor named. " +
+				"If none is listed, ask the person to share one (`cotty new --ai`, `cotty share NAME`) and, if you run under " +
+				"`cotty agent`, to start you with `--session NAME` for it: sharing alone does not make a session reachable then.",
 			InputSchema: obj(map[string]any{})},
 		{Name: "term_read", Title: "Read the terminal", Annotations: readOnly,
 			Description: "Read the shared terminal as you are allowed to see it: the current screen (mode=screen, default) " +
