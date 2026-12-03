@@ -25,7 +25,9 @@ func TestWatchGitDirsQuarantine(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	if err := os.MkdirAll(filepath.Join(proj, ".git", "hooks"), 0o700); err != nil {
+	// Only the directory itself: the watch may move it aside before
+	// anything could be created inside it.
+	if err := os.Mkdir(filepath.Join(proj, ".git"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	select {
