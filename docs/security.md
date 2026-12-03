@@ -727,6 +727,37 @@ With a person attached, `cotty kill` asks for the code and says why
 (integration `TestKillAttachedNeedsCode`). Unit tests: internal/broker
 `TestAdmitDetached`, internal/attach `TestConnectDetached`.
 
+With the guard loaded, `u-kill-detached-tagged` is refused before the
+broker is asked: the guard daemon does not answer a tagged process, and
+`cotty kill` refuses to run without the guard's word on the broker. The
+broker's own rule (a tagged peer is not a person) is covered by the
+classifier's unit tests, not by that row.
+
+### Results, round 3 (2026-12-03)
+
+Fedora 44 Cloud (kernel 6.19.10, Landlock ABI 7), cotty installed
+root-owned in /usr/local/bin, head of this change:
+
+| Run | Pass | Fail | Gap | Skip |
+| --- | --- | --- | --- | --- |
+| broker matrix, no guard | 111 | 0 | 7 | 2 |
+| broker matrix, guard loaded | 123 | 0 | 0 | 0 |
+
+Every row of Agents bound but not connected and of Ending a detached
+session passes at both levels. The gaps and skips without the guard are
+the existing pts and socket rows and `u-tagged-dev-tty` and
+`u-insecure-broker-with-guard`, which need the guard. Reports:
+`tests/attacks/results/2026-12-03-broker-round3-*.txt`. The integration
+tests (35, `TestKillDetachedWithoutCode` and `TestKillAttachedNeedsCode`
+included) and the e2e tests (12, `TestBoundAgentCount` included; the
+real Claude run skipped) pass. The first no-guard run of this round had
+one fail, `u-fake-lock-pipeline` (B6): the lock's short form cut the
+reader's name to `sleep | pyt>` (status line fitting from the change
+before this one); the short form now keeps the name, and the row passes
+at both levels. Not run: Ubuntu 26.04 and the other distributions, and a
+real agent CLI (the bound agents in these runs are `cotty mcp` and
+`sleep` under `cotty agent`).
+
 ## Agent input into an open key sequence
 
 Also from the 2026-12-03 review: after the person held and gave back the
