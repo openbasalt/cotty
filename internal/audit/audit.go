@@ -65,6 +65,7 @@ const (
 	GuardDenial     = "guard.denial"     // data: from the guard (layer 3)
 	GuardException  = "guard.exception"  // outcome allowed; data: exe, pts, broker (a listed executable opened a session pts)
 	KeyboardRequest = "keyboard.request" // agent asked for the keyboard
+	AgentHost       = "agent.host"       // data: on (bool), why (the agent process found on the session's terminal)
 )
 
 // Subject identifies who acted.

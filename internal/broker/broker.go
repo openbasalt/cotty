@@ -249,6 +249,20 @@ type Broker struct {
 	approvalBackoff map[codeLimitKey]time.Time
 	// maskGen counts values added to the masking list by term_mask.
 	maskGen atomic.Int64
+
+	// host finds agent processes on the session's terminal (host.go);
+	// nil until the shell runs. hostKick asks hostLoop for a check now.
+	host     *hostScanner
+	hostKick chan struct{}
+	// hosting: the session's terminal hosts an agent; no agent may reach
+	// the session. hostWhy names the process found. Guarded by mu.
+	hosting bool
+	hostWhy string
+	// keys follows key sequences at the shell's line editor (keyseq.go).
+	// Guarded by mu.
+	keys keySeq
+	// agentLabel names the agent that typed agentText.
+	agentLabel string
 }
 
 type attachReq struct {
@@ -300,6 +314,7 @@ func New(cfg Config) (*Broker, error) {
 		hitLocations:    map[string]map[int64]time.Time{},
 		probeFlagged:    map[string]time.Time{},
 		replies:         make(chan []byte, 64),
+		hostKick:        make(chan struct{}, 1),
 		created:         time.Now(),
 		secretProg:      nil,
 	}
@@ -352,6 +367,7 @@ func (b *Broker) Run() (int, error) {
 	go b.replyWriter()
 	go b.notifier()
 	go b.pollLoop()
+	go b.hostLoop()
 	b.outputLoop()
 	err := b.cmd.Wait()
 	code := 0
@@ -434,6 +450,7 @@ func (b *Broker) startShell() error {
 	b.classifier.ShellPID = cmd.Process.Pid
 	b.classifier.ShellSID = cmd.Process.Pid // the shell leads its session (Setsid)
 	b.classifier.SessionTTY = b.ptsRdev
+	b.host = b.newHostScanner()
 	return nil
 }
 
@@ -942,6 +959,15 @@ func (b *Broker) applyTTYLocked(st ttyState) bool {
 	if st.pgid != b.fgPgid || b.fg == nil || young || startingSecret {
 		if st.pgid != b.fgPgid {
 			b.fgAt = time.Now()
+			// Another job reads the terminal: the line editor's half
+			// typed key sequence is gone.
+			b.keys.reset()
+		}
+		if st.pgid != b.fgPgid || young {
+			// The new job may be an agent; while it is young it may still
+			// be the shell's fork before it execs `cotty agent`, so look
+			// again at every poll until it settles.
+			b.kickHostLocked()
 		}
 		was, wasPgid := b.fg, b.fgPgid
 		b.fgPgid = st.pgid
@@ -1137,6 +1163,11 @@ func (b *Broker) personChunk(p []byte) []byte {
 	b.writePTY(chunk)
 	b.mu.Lock()
 	b.lastPersonInput = time.Now()
+	if atPrompt {
+		b.keys.feed(chunk, nil)
+	} else {
+		b.keys.reset()
+	}
 	enter := indexEnter(chunk) >= 0
 	if secret {
 		b.secretKeys += len(chunk)
@@ -1335,6 +1366,14 @@ func (b *Broker) agentType(c *conn, text string, enter bool, keys []string) (pro
 	if e := b.agentDeniedLocked(secret); e != nil {
 		return deny(e)
 	}
+	if name, by, ok := b.keys.pending(); ok && by != c {
+		who := "the person"
+		if by != nil {
+			who = "another agent"
+		}
+		return deny(proto.Errorf(proto.ErrKeyPending, "%s pressed %s at the shell prompt and the shell waits for the next key; "+
+			"what you type now would be taken by it (finish the key or press C-c, then try again)", who, name))
+	}
 	confirm := b.cfg.Policy == proto.PolicyConfirm
 	// Build the byte sequence and find the first Enter.
 	var seq []byte
@@ -1382,7 +1421,8 @@ func (b *Broker) agentType(c *conn, text string, enter bool, keys []string) (pro
 	// An agent Enter at the shell prompt holds the person's typeahead
 	// like a person Enter does (review N15): a password typed ahead of a
 	// sudo the agent started is not echoed.
-	enterAtPrompt := enterAt >= 0 && !held && b.atPromptLocked(secret)
+	promptBefore := b.atPromptLocked(secret)
+	enterAtPrompt := enterAt >= 0 && !held && promptBefore
 	if enterAt >= 0 && !held {
 		b.openAgentWindowLocked()
 	}
@@ -1397,7 +1437,13 @@ func (b *Broker) agentType(c *conn, text string, enter bool, keys []string) (pro
 	if enterAtPrompt && werr == nil {
 		b.enterAtPrompt = time.Now()
 	}
+	if promptBefore {
+		b.keys.feed(seq[:sent], c)
+	} else {
+		b.keys.reset()
+	}
 	b.agentText = logText
+	b.agentLabel = agentLabel(c)
 	b.agentActiveAt = time.Now()
 	b.agentRequestsKeyboard = false
 	data := map[string]any{"kind": kind, "text": logText}
@@ -1614,7 +1660,8 @@ func (b *Broker) liveStateLocked() proto.State {
 		p := *b.pending
 		s.PendingConfirmation = &p
 	}
-	s.AgentMayType = b.agentDeniedLocked(false) == nil
+	_, _, keyPending := b.keys.pending()
+	s.AgentMayType = b.agentDeniedLocked(false) == nil && !keyPending
 	return s
 }
 
@@ -1662,6 +1709,11 @@ func (b *Broker) statusLocked() proto.Status {
 		}
 	}
 	st.RefusedAgents = b.refusedAgents
+	st.AgentLabel = b.agentLabel
+	if name, by, ok := b.keys.pending(); ok && by == nil {
+		st.KeyPending = name
+	}
+	st.HostsAgent = b.hosting
 	return st
 }
 

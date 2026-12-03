@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -70,6 +71,9 @@ type Verdict struct {
 	Failed          []string `json:"failed,omitempty"`
 	Assurance       string   `json:"assurance"`
 	AssuranceReason string   `json:"assurance_reason,omitempty"`
+	// Agent identifies an agent peer (not set for persons): its label,
+	// and for a confined agent its binding and init stage.
+	Agent AgentID `json:"agent"`
 }
 
 // Self returns a classifier for the calling process (the broker). The
@@ -205,7 +209,8 @@ func (c *Classifier) Classify(in Info) Verdict {
 		}
 		return v
 	}
-	v.Assurance, v.AssuranceReason = c.agentAssurance(in, tag)
+	v.Assurance, v.AssuranceReason, v.Agent = c.agentAssurance(in, tag)
+	v.Agent.Ancestors = in.ChainPIDs
 	return v
 }
 
@@ -214,20 +219,30 @@ func (c *Classifier) Classify(in Info) Verdict {
 // (verifyLaunch); a guard tag adds layer 3 on top of it but never raises
 // an agent on its own, since any process may ask the guard to tag itself
 // (review COT-2). Anything that cannot be verified is weak.
-func (c *Classifier) agentAssurance(in Info, tag string) (string, string) {
-	why := c.verifyLaunch(in)
+//
+// The identity comes with it: for a confined agent the binding and label
+// that `cotty agent` wrote into its init stage's argv (binding.go), which
+// the agent cannot change; for any other peer only a label, and no
+// binding (Known false).
+func (c *Classifier) agentAssurance(in Info, tag string) (string, string, AgentID) {
+	why, initPID, init := c.checkLaunch(in)
+	id := AgentID{Label: WeakLabel(in)}
+	if why == "" {
+		b, label := ParseInitArgs(init.argv)
+		id = AgentID{Label: label + " " + strconv.Itoa(initPID), Binding: b, InitPID: initPID, InitStart: init.stat.StartTime}
+	}
 	loaded := c.Guard != nil && c.Guard.Loaded()
 	switch {
 	case why == "" && tag != "" && loaded:
-		return proto.AssuranceStrong, ""
+		return proto.AssuranceStrong, "", id
 	case why == "" && loaded:
-		return proto.AssuranceConfined, "agent started by cotty agent but not tagged by the guard (started before the guard ran)"
+		return proto.AssuranceConfined, "agent started by cotty agent but not tagged by the guard (started before the guard ran)", id
 	case why == "":
-		return proto.AssuranceConfined, "agent started by cotty agent (layer 2), no guard"
+		return proto.AssuranceConfined, "agent started by cotty agent (layer 2), no guard", id
 	case tag != "":
-		return proto.AssuranceWeak, "tagged by the guard but not confined by cotty agent (" + why + "): the person's files stay reachable"
+		return proto.AssuranceWeak, "tagged by the guard but not confined by cotty agent (" + why + "): the person's files stay reachable", id
 	}
-	return proto.AssuranceWeak, "agent not confined by cotty agent: " + why
+	return proto.AssuranceWeak, "agent not confined by cotty agent: " + why, id
 }
 
 func (c *Classifier) isOtherSessionTTY(nr uint64) bool {

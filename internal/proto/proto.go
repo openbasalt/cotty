@@ -74,6 +74,18 @@ const (
 	ErrConfirmationStale = "confirmation_stale"
 	// ErrTooManyRequests: a per-connection or per-session cap was hit.
 	ErrTooManyRequests = "too_many_requests"
+	// ErrAgentHost: the session's terminal hosts an agent (a `cotty agent`
+	// or `cotty mcp` runs on it, or the peer itself runs in the session);
+	// no agent may reach it (docs/protocol.md section 4).
+	ErrAgentHost = "agent_host"
+	// ErrNotBound: the agent was started by `cotty agent` without this
+	// session in its binding (--session).
+	ErrNotBound = "not_bound"
+	// ErrKeyPending: a key sequence that someone else started at the
+	// shell's line editor (a lone Esc, C-x, C-], a numeric argument) is
+	// still waiting for its next key; the agent's first byte would finish
+	// it instead of being typed.
+	ErrKeyPending = "key_pending"
 )
 
 // ErrFrameTooLarge is returned for frames above MaxFrame.
@@ -378,6 +390,18 @@ type Status struct {
 	// RefusedAgents counts agent connections refused by
 	// --require-confined since the session started.
 	RefusedAgents int `json:"refused_agents"`
+	// AgentLabel names the agent that typed AgentText ("claude 4242": the
+	// command `cotty agent` started and the pid of its init stage; for an
+	// agent not started by `cotty agent`, the name of the process that
+	// started its MCP server, which that process chose itself).
+	AgentLabel string `json:"agent_label,omitempty"`
+	// KeyPending names a key sequence the person started at the shell's
+	// line editor that still waits for its next key ("Esc", "C-x"): agent
+	// input is refused (key_pending) until the person finishes it.
+	KeyPending string `json:"key_pending,omitempty"`
+	// HostsAgent is true while the session's terminal hosts an agent;
+	// agents cannot reach the session then.
+	HostsAgent bool `json:"hosts_agent,omitempty"`
 }
 
 // Cursor is a screen cursor.

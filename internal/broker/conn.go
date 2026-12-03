@@ -202,7 +202,8 @@ func (b *Broker) serve(uc *net.UnixConn, agentOnly bool) {
 		// The agent endpoint never grants person rights; an unconfined
 		// peer there is a weakly assured agent.
 		c.verdict = peer.Verdict{Failed: []string{"connected through the agent endpoint"},
-			Assurance: proto.AssuranceWeak, AssuranceReason: "agent connection from a peer that is not confined"}
+			Assurance: proto.AssuranceWeak, AssuranceReason: "agent connection from a peer that is not confined",
+			Agent: peer.AgentID{Label: peer.WeakLabel(info)}}
 		if b.cfg.Insecure {
 			c.verdict.Assurance = proto.AssuranceInsecure
 		}
@@ -299,6 +300,15 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 			Data: map[string]any{"role": h.Role, "reason": proto.ErrRoleDenied, "admission": "agent_endpoint"}})
 		return proto.Errorf(proto.ErrRoleDenied, "the agent endpoint only serves the agent and info roles")
 	}
+	if (h.Role == proto.RoleAgent || h.Role == proto.RoleInfo && !c.verdict.Person) && b.runsInSession(c) {
+		// A process of this session asking as an agent: the session runs
+		// an agent from now on, shared or not (`cotty agent` announces
+		// itself this way before it starts the agent; host.go).
+		b.noteAgentHere(c.info.PID, c.info.StartTime)
+		b.auditf(audit.Record{Event: audit.Attach, Outcome: "denied", Subject: c.subject(),
+			Data: map[string]any{"role": h.Role, "client": h.Client, "reason": proto.ErrAgentHost}})
+		return proto.Errorf(proto.ErrAgentHost, "the agent runs in this session's terminal; no agent may read or type there")
+	}
 	switch h.Role {
 	case proto.RoleAgent:
 		if !shared {
@@ -309,6 +319,12 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 			// A person-capable peer asking for less still is an agent here.
 			c.verdict.Assurance = proto.AssuranceWeak
 			c.verdict.AssuranceReason = "agent connection from a peer that is not confined"
+		}
+		if perr := b.agentScope(c); perr != nil {
+			b.auditf(audit.Record{Event: audit.Attach, Outcome: "denied", Subject: c.subject(),
+				Data: map[string]any{"role": c.role, "client": h.Client, "reason": perr.Code}})
+			c.role = ""
+			return perr
 		}
 		if requireConfined && peer.Rank(c.verdict.Assurance) < peer.Rank(proto.AssuranceConfined) {
 			b.mu.Lock()
@@ -329,6 +345,13 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 	case proto.RoleInfo:
 		if !c.verdict.Person && !shared {
 			return proto.Errorf(proto.ErrNotShared, "the session is not shared with agents")
+		}
+		if !c.verdict.Person {
+			// An agent asking about the session: the same scope as for the
+			// agent role (term_sessions lists only what it may use).
+			if perr := b.agentScope(c); perr != nil {
+				return perr
+			}
 		}
 		c.role = proto.RoleInfo
 		c.reply(id, b.helloResult(c), nil)
@@ -799,6 +822,13 @@ func (b *Broker) handle(c *conn, r proto.Request) {
 		}
 		return
 	}
+	if c.role == proto.RoleAgent && b.hostCheck(hostFresh) {
+		// An agent started on the session's terminal since this agent
+		// connected: nothing more for it here.
+		c.reply(r.ID, nil, proto.Errorf(proto.ErrAgentHost, "this session's terminal hosts an agent now; no agent may read or type there"))
+		c.closeAfterFlush()
+		return
+	}
 	res, perr := b.op(c, r)
 	c.reply(r.ID, res, perr)
 	if r.Op == "detach" && perr == nil {
@@ -1040,9 +1070,13 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 func (b *Broker) setShared(c *conn, on bool, requireConfined *bool) error {
 	b.mu.Lock()
 	var err error
-	if on && !b.ended {
+	switch {
+	case on && !b.ended && !b.hosting:
 		err = b.openAgentLocked()
-	} else {
+	case on && b.hosting:
+		// Shared, but the endpoint comes back only once the agent running
+		// on the terminal has ended (host.go).
+	default:
 		b.closeAgentLocked()
 	}
 	if err != nil {

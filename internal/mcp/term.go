@@ -89,6 +89,10 @@ func (s *Server) termSessions(ctx context.Context) result {
 		return errResult(err)
 	}
 	if len(list) == 0 {
+		if s.Bound != nil && len(s.Bound) == 0 {
+			return result{status: "sessions=0", text: "You were started by `cotty agent` without any session in your binding, " +
+				"so no cotty session is visible to you. Ask the person to restart you with `cotty agent --session NAME`."}
+		}
 		return result{status: "sessions=0", text: "No terminal session is shared with agents. " + hints[errNoSession]}
 	}
 	var b strings.Builder
