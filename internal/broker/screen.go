@@ -71,6 +71,14 @@ type Model struct {
 	shell       shellMarks
 	marksSeen   int64 // counter of A and D marks, for wait prompt
 	promptMarks int64 // counter of A marks (live, for the broker)
+	// hooks: an A mark carried cotty=1, which cotty's own shell
+	// integration prints (live, for the person's status line; a hint the
+	// broker combines with what the kernel says, see historyCoveredLocked).
+	hooks bool
+	// promptAt is where the last A mark was printed (row, col), for
+	// PromptAtLineStart.
+	promptAt   [2]int
+	promptSeen bool
 
 	// replies holds what the emulator answers to queries (DA, DSR);
 	// the broker forwards it to the PTY when no person is attached.
@@ -786,6 +794,12 @@ func (m *Model) handleOSC133(data []byte) {
 		m.shell.atPrompt = true
 		m.marksSeen++
 		m.promptMarks++
+		m.promptAt, m.promptSeen = [2]int{p.Y, p.X}, true
+		for _, p := range strings.Split(params, ";") {
+			if p == "cotty=1" {
+				m.hooks = true
+			}
+		}
 	case "B":
 		m.shell.cmdStart = [2]int{p.Y, p.X}
 		m.shell.haveStart = !m.private
@@ -859,6 +873,36 @@ func (m *Model) PromptMarks() int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.promptMarks
+}
+
+// Hooks reports whether cotty's shell integration announced itself (an
+// OSC 133 A mark with cotty=1). Any program can print that mark: the
+// broker uses it only together with what the kernel says about the
+// foreground job.
+func (m *Model) Hooks() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hooks
+}
+
+// CursorRowPrivate reports whether the live row under the cursor reads
+// [private] (it holds text written during private mode or secret input).
+func (m *Model) CursorRowPrivate() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.rowMarkedLocked(m.emu.CursorPosition().Y)
+}
+
+// PromptAtLineStart reports whether the last prompt start mark (A) was
+// printed at the start of a row at or above the cursor: the rows from
+// there to the cursor hold the prompt, not the end of earlier output (a
+// value printed without a final newline). A hint: any program can print
+// the mark, and the broker uses it only to avoid erasing such output
+// from the person's screen (redrawAfterPrivate).
+func (m *Model) PromptAtLineStart() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.promptSeen && m.promptAt[1] == 0 && m.promptAt[0] <= m.emu.CursorPosition().Y
 }
 
 // Resets returns how many emulator panics were recovered.

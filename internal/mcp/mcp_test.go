@@ -32,6 +32,7 @@ type fakeBroker struct {
 	state  proto.State
 	since  []string
 	typed  []string
+	seq    int64 // output_seq in wait results
 	// onType runs (locked) after an accepted type/keys request.
 	onType func(f *fakeBroker, text string)
 }
@@ -165,14 +166,14 @@ func (f *fakeBroker) wait(r proto.Request) (any, *proto.Error) {
 	deadline := time.Now().Add(time.Duration(a.TimeoutMS) * time.Millisecond)
 	for {
 		f.mu.Lock()
-		st := f.state
+		st, seq := f.state, f.seq
 		f.mu.Unlock()
 		switch a.For {
 		case proto.WaitIdle, proto.WaitChange, proto.WaitPrompt:
 			if a.IdleMS > 0 {
 				time.Sleep(time.Duration(min(a.IdleMS, 50)) * time.Millisecond)
 			}
-			return proto.WaitResult{Matched: true, Reason: a.For, State: st}, nil
+			return proto.WaitResult{Matched: true, Reason: a.For, State: st, OutputSeq: seq}, nil
 		case proto.WaitSecretEnded:
 			if st.SecretInput != proto.SecretActive {
 				return proto.WaitResult{Matched: true, Reason: a.For, State: st}, nil
