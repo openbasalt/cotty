@@ -37,6 +37,7 @@ func runAgent(args []string) int {
 	fs.BoolVar(&opts.NoMCP, "no-mcp", false, "do not point the agent at cotty mcp")
 	fs.StringVar(&opts.PTY, "pty", "auto", "auto: a private pty when stdio is a terminal; always: a private pty in any case")
 	fs.BoolVar(&opts.Quiet, "quiet", false, "no banner (gaps are printed anyway)")
+	fs.BoolVar(&opts.Verbose, "verbose", false, "list the paths behind summarized notes in the banner")
 	fs.BoolVar(&opts.AllowGitInit, "allow-git-init", false, "in a project without .git, let the agent create one (its hooks and config would run with your rights when you use git there)")
 	fs.BoolVar(&opts.AllowAbstractSockets, "allow-abstract-sockets", false, "start on Landlock ABI < 6 even when X11 or D-Bus listen on abstract sockets the agent could reach")
 	fs.BoolVar(&opts.AllowNoLandlock, "allow-no-landlock", false, "start on a kernel without Landlock, where only the mount view limits the agent's files (sessions report the agent weak)")

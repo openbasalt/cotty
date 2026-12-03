@@ -255,3 +255,28 @@ func TestHomeHide(t *testing.T) {
 		t.Error("a link at ~/.claude/ide accepted")
 	}
 }
+
+// Many home entries that resolve outside $HOME become one note, with the
+// per path lines kept as details.
+func TestSummarizeOutside(t *testing.T) {
+	if s, d := summarizeOutside(nil); s != "" || d != nil {
+		t.Fatalf("empty: %q %v", s, d)
+	}
+	one := []outsideEntry{{".claude/settings.json", "/home/x/dots/claude/settings.json"}}
+	if s, d := summarizeOutside(one); s != "~/.claude/settings.json points outside $HOME (/home/x/dots/claude/settings.json); bound at its place" || d != nil {
+		t.Fatalf("one: %q %v", s, d)
+	}
+	var many []outsideEntry
+	for _, n := range []string{"settings.json", "agents", "commands", "CLAUDE.md", "skills", "hooks", "statusline.sh"} {
+		many = append(many, outsideEntry{".claude/" + n, "/home/x/dots/claude/" + n})
+	}
+	s, d := summarizeOutside(many)
+	want := "7 entries of ~/.claude point outside $HOME, into /home/x/dots/claude; bound at their place (--verbose lists them)"
+	if s != want || len(d) != 7 || !strings.Contains(d[0], "~/.claude/settings.json") {
+		t.Fatalf("many: %q %v", s, d)
+	}
+	mixed := []outsideEntry{{".claude/a", "/srv/a/x"}, {".codex/b", "/opt/b"}}
+	if s, _ := summarizeOutside(mixed); s != "2 home entries point outside $HOME, into several directories; bound at their place (--verbose lists them)" {
+		t.Fatalf("mixed: %q", s)
+	}
+}

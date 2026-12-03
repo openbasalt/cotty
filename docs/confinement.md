@@ -10,7 +10,7 @@ optional, see [guard.md](guard.md).
 
 ```
 cotty agent [--profile P] [--project DIR] [--ro PATH] [--rw PATH] [--agent-dir DIR] [--no-mcp]
-            [--allow-git-init] [--allow-git-links] [--allow-abstract-sockets] [--allow-no-landlock] [--quiet] [--] CMD [ARGS...]
+            [--allow-git-init] [--allow-git-links] [--allow-abstract-sockets] [--allow-no-landlock] [--quiet] [--verbose] [--] CMD [ARGS...]
 cotty agent --profile claude              # runs the profile's own command
 cotty agent --list-profiles
 cotty agent --dry-run -- claude -p hi     # print the computed plan as JSON
@@ -369,7 +369,10 @@ and their targets are read-only too when they lie in a directory the
 agent may write. When an `rw` entry is itself a link whose target is
 visible (`~/.claude -> ~/dotfiles/claude` with the dotfiles repository
 as the project), the protected and hidden paths below it are put in
-place at the target. `hide` covers a directory under an `rw` entry with
+place at the target. Entries whose real path lies outside `$HOME` are
+bound at their place; the start report sums them up in one note (how
+many, and the directory they lead to), and `--verbose` lists each one.
+`hide` covers a directory under an `rw` entry with
 an empty tmpfs inside, so what is there outside is neither readable nor
 writable by the agent; it is created empty outside when missing, a link
 or file there refuses the start, the start fails if the directory

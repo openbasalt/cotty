@@ -26,6 +26,8 @@ type Options struct {
 	NoMCP    bool
 	PTY      string // auto or always
 	Quiet    bool
+	// Verbose prints the per path detail behind summarized notes.
+	Verbose bool
 	// DryRun computes the plan without creating anything outside
 	// (placeholders, profile directories, seeds).
 	DryRun bool
@@ -54,6 +56,9 @@ type Plan struct {
 	Profile *Profile
 	Notes   []string // skipped entries and other remarks for the person
 	MCP     bool     // the agent was pointed at cotty mcp
+	// Details are per path notes that Notes summarize (shown with
+	// --verbose).
+	Details []string
 	// Placeholders are paths created outside before the launch so they
 	// could be bound read-only (protected files that did not exist).
 	Placeholders []string
@@ -291,6 +296,7 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 		}
 		return checkHiddenSockets(real)
 	}
+	var outside []outsideEntry
 	addHome := func(rel string, rw bool, why string) bool {
 		create := strings.HasSuffix(rel, "/")
 		rel = strings.TrimSuffix(rel, "/")
@@ -366,7 +372,8 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 		}
 		if !strings.HasPrefix(real+"/", realHome+"/") {
 			// A link out of $HOME: expose the real file at the link's place.
-			note("~/%s points outside $HOME (%s); bound at its place", rel, real)
+			// Summarized after the loop (one line for many entries).
+			outside = append(outside, outsideEntry{rel: rel, real: real})
 		}
 		binds = append(binds, Bind{Source: real, Target: src, RW: rw, Dir: fi.IsDir(), Why: why, NoFollow: why == "protect"})
 		return true
@@ -395,6 +402,10 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 	}
 	for _, r := range prof.HomeProtect {
 		addHome(r, false, "protect")
+	}
+	if sum, det := summarizeOutside(outside); sum != "" {
+		pl.Notes = append(pl.Notes, sum)
+		pl.Details = append(pl.Details, det...)
 	}
 	if homeErr != nil {
 		return nil, homeErr
@@ -1121,4 +1132,51 @@ func scrubJSON(v any) any {
 		}
 	}
 	return v
+}
+
+// outsideEntry is a home entry whose real path lies outside $HOME.
+type outsideEntry struct{ rel, real string }
+
+// summarizeOutside turns the home entries that resolve outside $HOME
+// into one note (how many, under which directory) and the per path
+// details. A single entry keeps its own note and has no details.
+func summarizeOutside(entries []outsideEntry) (string, []string) {
+	switch len(entries) {
+	case 0:
+		return "", nil
+	case 1:
+		return fmt.Sprintf("~/%s points outside $HOME (%s); bound at its place", entries[0].rel, entries[0].real), nil
+	}
+	rels := make([]string, len(entries))
+	reals := make([]string, len(entries))
+	details := make([]string, len(entries))
+	for i, e := range entries {
+		rels[i], reals[i] = e.rel, e.real
+		details[i] = fmt.Sprintf("~/%s points outside $HOME (%s); bound at its place", e.rel, e.real)
+	}
+	where := "home entries"
+	if d := commonDir(rels); d != "" && d != "." {
+		where = "entries of ~/" + d
+	}
+	into := "several directories"
+	if d := commonDir(reals); d != "/" && d != "." {
+		into = d
+	}
+	return fmt.Sprintf("%d %s point outside $HOME, into %s; bound at their place (--verbose lists them)",
+		len(entries), where, into), details
+}
+
+// commonDir returns the deepest directory that holds every path ("/" or
+// "." when they share none).
+func commonDir(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	dir := filepath.Dir(paths[0])
+	for _, p := range paths[1:] {
+		for dir != "/" && dir != "." && !strings.HasPrefix(p, dir+"/") {
+			dir = filepath.Dir(dir)
+		}
+	}
+	return dir
 }

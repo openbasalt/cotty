@@ -243,6 +243,11 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 		for _, n := range pl.Notes {
 			fmt.Fprintf(os.Stderr, "cotty agent: note: %s\n", n)
 		}
+		if opts.Verbose {
+			for _, d := range pl.Details {
+				fmt.Fprintf(os.Stderr, "cotty agent: detail: %s\n", d)
+			}
+		}
 	}
 	// A commondir file created in a git directory that had none would
 	// point the person's git at a config the agent wrote, and a .git

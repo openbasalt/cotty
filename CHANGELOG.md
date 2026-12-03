@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `cotty agent` sums up home entries that resolve outside `$HOME` in one
+  start note (how many, under which directory) instead of one line per
+  entry; `--verbose` prints the per path lines.
 - `cotty agent` no longer places an empty `.git` in a project without
   one. Agent tools took the project for a repository (Claude Code opened
   a diff panel that only said "Diff unavailable") while git said it was
