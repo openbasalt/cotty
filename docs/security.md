@@ -16,7 +16,8 @@ for the session, in the status line and in `term_read`'s state):
 | --- | --- |
 | `strong` | the guard (`cotty-guard`, BPF LSM, layer 3) is loaded, the agent is tagged, and the guard confirms that the session's pts protection is in place (the broker asks every two seconds; while the guard does not answer the session is `confined`, and after a lapse of the protection it never returns to `strong`) |
 | `confined` | the agent runs under `cotty agent` (its own namespaces, Landlock, seccomp, own cgroup), no guard |
-| `weak` | no confinement evidence: an agent CLI started without `cotty agent`, or any other program of yours that speaks the protocol. It can do everything you can do as a program, outside cotty's view |
+| `weak` | no confinement the broker can verify: an agent CLI started without `cotty agent`, any other program of yours that speaks the protocol, an agent `cotty agent` started from a cotty binary the broker does not trust, or one started with `--allow-no-landlock`. The broker cannot rule out that it does everything you can do as a program, outside cotty's view |
+| `insecure` | broker started with `--dev-insecure` (development only) |
 
 How the broker tells `confined` from `weak` (review COT-2): only from
 what a process cannot give itself. Its own user namespace (`unshare -U`),
@@ -41,7 +42,29 @@ or hand the init stage a plan of its own, and is then reported
 agents that did not go through `cotty agent` at all; it is not proof
 against a program that has your rights already, which the guard limits
 in the kernel (rows below) and only confinement from the start avoids.
-| `insecure` | broker started with `--dev-insecure` (development only) |
+
+Why an agent is weak is reported with it, so a confined agent is never
+called unstarted:
+
+| Reason | Status line | `cotty ls`, `assurance_reason` |
+| --- | --- | --- |
+| not started with `cotty agent` (or its confinement could not be checked) | `1 unconfined agent (not started with cotty agent)` | `agent not started with cotty agent` |
+| started by `cotty agent`, but from a cotty binary the broker does not trust: the broker's own binary is not root-owned in a root-owned path, or the agent's launcher is another copy of cotty (a build in your home) | `1 agent from an untrusted cotty binary` | `untrusted cotty binary` |
+| started by `cotty agent --allow-no-landlock` on a kernel without Landlock | `1 agent without Landlock` | `agent without Landlock` |
+
+An agent from an untrusted cotty binary runs confined, but the broker
+believes only what its own trusted binary reports, so it treats the
+agent like any weak one: it is not `confined`, and its session binding
+(`cotty agent --session`, Agent scope below) is not enforced, since the
+broker reads the binding from that binary's init stage. The trust rule is
+not relaxed for it: a binary the user can replace could report any
+confinement and any binding. `cotty agent` warns at start when its own
+binary would not be trusted (`cotty agent: warning: sessions do not
+trust this cotty binary (PATH is not owned by root)`, followed by what
+that means), `cotty doctor` says the same on its `binary` line, and the
+broker logs each weak agent with the reason, as `agent claude 4242 (pid
+4300) is weak (untrusted_binary)` followed by the details, in
+`$XDG_RUNTIME_DIR/cotty/<name>.log` (process names and paths only).
 
 A session that must never serve a `weak` agent is started (or shared) with
 `--require-confined`. Without it, a weak agent works and the person's
@@ -419,8 +442,13 @@ an empty line (the last bytes written to the PTY ended with an Enter, so
 nothing typed during private mode is in the line) and the prompt began at
 the start of a row, the broker has the shell draw its prompt again: zsh
 through cotty's `TRAPWINCH`, bash by making the PTY one column narrower
-for 60 ms (readline redraws only after a size change). The redraw is
-ordinary output written after private mode. When the prompt shares its
+for 60 ms (readline redraws only after a size change). Only the session's
+PTY changes size: the person's terminal and the attach client keep
+theirs, so the status line stays where it is, and readline's redraw goes
+through the same filter as any output, which keeps it off the status row
+(`TestShellIntPromptAfterPrivate` checks for one status line in the last
+row after the redraw). The redraw is ordinary output written after
+private mode. When the prompt shares its
 row with earlier output, no redraw is asked for and the row stays
 `[private]` (readline would erase that output from your screen). Unit
 test `TestPromptRowAfterPrivate`, VM test `TestShellIntPromptAfterPrivate`.

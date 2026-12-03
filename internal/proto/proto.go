@@ -41,6 +41,37 @@ const (
 	AssuranceInsecure = "insecure"
 )
 
+// Why an agent is weak (the agent's verdict, the person's status line and
+// State.AssuranceReason). An agent that `cotty agent` started can still be
+// weak: the broker trusts only what its own, root-owned cotty binary
+// reports, and a launcher without Landlock confines too little.
+const (
+	// WeakUnconfined: not started with `cotty agent`, or its confinement
+	// could not be verified.
+	WeakUnconfined = "unconfined"
+	// WeakUntrustedBinary: the cotty binary behind the agent (or the
+	// broker's own) is not root-owned in a root-owned path, or the agent
+	// was started by another cotty binary than the broker's; the broker
+	// cannot trust what that binary reports, so the agent's session
+	// binding is not enforced either.
+	WeakUntrustedBinary = "untrusted_binary"
+	// WeakNoLandlock: started with `cotty agent --allow-no-landlock` on a
+	// kernel without Landlock.
+	WeakNoLandlock = "no_landlock"
+)
+
+// WeakReason words a weak kind for people, short enough for the status
+// line and `cotty ls`.
+func WeakReason(kind string) string {
+	switch kind {
+	case WeakUntrustedBinary:
+		return "untrusted cotty binary"
+	case WeakNoLandlock:
+		return "agent without Landlock"
+	}
+	return "agent not started with cotty agent"
+}
+
 // Error codes (docs/protocol.md section 11).
 const (
 	ErrHelloRequired       = "hello_required"
@@ -270,6 +301,10 @@ type Info struct {
 	Agents    int    `json:"agents"`
 	Rows      int    `json:"rows"`
 	Cols      int    `json:"cols"`
+	// Assurance and AssuranceReason are the session's (State); empty
+	// from an older broker.
+	Assurance       string `json:"assurance,omitempty"`
+	AssuranceReason string `json:"assurance_reason,omitempty"`
 }
 
 // Program describes the foreground process of the session.
@@ -361,6 +396,9 @@ type State struct {
 	// RequireConfined is true when agent connections with assurance weak
 	// are refused (--require-confined).
 	RequireConfined bool `json:"require_confined"`
+	// AssuranceReason says in a few words why the assurance is weak
+	// (proto.WeakReason); empty otherwise.
+	AssuranceReason string `json:"assurance_reason,omitempty"`
 }
 
 // Keyboard values.
@@ -399,9 +437,15 @@ type Status struct {
 	PendingAttach []AttachRequest `json:"pending_attach"`
 	AgentText     string          `json:"agent_text"`
 	AgentActiveAt string          `json:"agent_active_at,omitempty"`
-	// WeakAgents counts connected agents whose assurance is weak (not
-	// started through cotty agent); the status line warns about them.
-	WeakAgents int `json:"weak_agents"`
+	// WeakAgents counts connected agents whose assurance is weak; the
+	// status line warns about them. WeakUntrustedBinary and
+	// WeakNoLandlock count the ones among them that cotty agent started
+	// (proto.WeakUntrustedBinary, proto.WeakNoLandlock); the rest were not
+	// started with cotty agent (or their confinement could not be
+	// verified).
+	WeakAgents          int `json:"weak_agents"`
+	WeakUntrustedBinary int `json:"weak_untrusted_binary,omitempty"`
+	WeakNoLandlock      int `json:"weak_no_landlock,omitempty"`
 	// RefusedAgents counts agent connections refused by
 	// --require-confined since the session started.
 	RefusedAgents int `json:"refused_agents"`

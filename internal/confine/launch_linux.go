@@ -189,6 +189,14 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 	for _, g := range gaps {
 		fmt.Fprintf(os.Stderr, "cotty agent: gap: %s\n", g)
 	}
+	// So is a binary the brokers will not trust (peer.ExeTrust): the
+	// agent is confined, but every session reports it weak and none
+	// enforces its binding.
+	if exe, err := os.Executable(); err == nil {
+		if ok, why := peer.ExeTrust(exe, os.Getuid()); !ok {
+			warn("%s", UntrustedBinaryNote(why))
+		}
+	}
 	specR, specW, err := os.Pipe()
 	if err != nil {
 		return fail("%v", err)

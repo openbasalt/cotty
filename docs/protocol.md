@@ -176,7 +176,9 @@ a result object; fields not listed may be added later.
 ### info (a p c, and the info role)
 
 Result: `session`, `created` (RFC 3339), `broker_pid`, `shared`, `policy`,
-`persons` (attached count), `agents` (connected count), `rows`, `cols`.
+`persons` (attached count), `agents` (connected count), `rows`, `cols`,
+`assurance` and `assurance_reason` (as in the state object; an older
+broker leaves both out). `cotty ls` shows them in its ASSURANCE column.
 
 ### state (a p)
 
@@ -492,11 +494,22 @@ insecure broker) is refused before a keystroke is sent.
 
 - `require_confined`: agent connections with assurance `weak` are refused
   (`--require-confined`).
+- `assurance_reason` (only while `assurance` is `weak`): why, in a few
+  words. `untrusted cotty binary`: the broker's own binary, or the cotty
+  binary that started an agent with `cotty agent`, is not one the broker
+  trusts (docs/security.md, Assurance levels); `agent without Landlock`:
+  an agent `cotty agent --allow-no-landlock` started; `agent not started
+  with cotty agent`: any other weak agent. The broker's binary comes
+  first, then an agent not started with `cotty agent`.
 
 Person connections also get a `status` event with the same object plus
 `pending_attach` (list of requests), `agent_text` (the last agent input,
 masked, for the status line), `agent_label` (which agent typed it),
-`weak_agents` (connected agents with assurance `weak`), `refused_agents`
+`weak_agents` (connected agents with assurance `weak`),
+`weak_untrusted_binary` and `weak_no_landlock` (how many of those
+`cotty agent` started from a cotty binary the broker does not trust, or
+without Landlock; the rest were not started with `cotty agent`; both left
+out at zero), `refused_agents`
 (agent connections refused by `--require-confined` since the session
 started), `history_covered` (while private mode is on: the foreground job
 is the session's shell running cotty's shell integration, so command

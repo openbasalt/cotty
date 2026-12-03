@@ -203,7 +203,7 @@ func (b *Broker) serve(uc *net.UnixConn, agentOnly bool) {
 		// peer there is a weakly assured agent.
 		c.verdict = peer.Verdict{Failed: []string{"connected through the agent endpoint"},
 			Assurance: proto.AssuranceWeak, AssuranceReason: "agent connection from a peer that is not confined",
-			Agent: peer.AgentID{Label: peer.WeakLabel(info)}}
+			WeakKind: proto.WeakUnconfined, Agent: peer.AgentID{Label: peer.WeakLabel(info)}}
 		if b.cfg.Insecure {
 			c.verdict.Assurance = proto.AssuranceInsecure
 		}
@@ -319,12 +319,19 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 			// A person-capable peer asking for less still is an agent here.
 			c.verdict.Assurance = proto.AssuranceWeak
 			c.verdict.AssuranceReason = "agent connection from a peer that is not confined"
+			c.verdict.WeakKind = proto.WeakUnconfined
 		}
 		if perr := b.agentScope(c); perr != nil {
 			b.auditf(audit.Record{Event: audit.Attach, Outcome: "denied", Subject: c.subject(),
 				Data: map[string]any{"role": c.role, "client": h.Client, "reason": perr.Code}})
 			c.role = ""
 			return perr
+		}
+		if c.verdict.Assurance == proto.AssuranceWeak {
+			// Why an agent is weak, for whoever reads the broker log (the
+			// status line has room for a few words only). The reason names
+			// processes and binaries, never anything typed.
+			b.logf("agent %s (pid %d) is weak (%s): %s", agentLabel(c), c.info.PID, c.verdict.WeakKind, c.verdict.AssuranceReason)
 		}
 		if requireConfined && peer.Rank(c.verdict.Assurance) < peer.Rank(proto.AssuranceConfined) {
 			b.mu.Lock()
@@ -1117,7 +1124,8 @@ func (b *Broker) info() proto.Info {
 	rows, cols := b.model.Size()
 	return proto.Info{Session: b.cfg.Name, Created: b.created.UTC().Format(time.RFC3339),
 		BrokerPID: b.selfPID(), Shared: b.shared, Policy: b.cfg.Policy,
-		Persons: b.countLocked(proto.RolePerson), Agents: b.countLocked(proto.RoleAgent), Rows: rows, Cols: cols}
+		Persons: b.countLocked(proto.RolePerson), Agents: b.countLocked(proto.RoleAgent), Rows: rows, Cols: cols,
+		Assurance: b.assuranceLocked(), AssuranceReason: b.assuranceReasonLocked()}
 }
 
 // maskContextLines is how many committed lines before a read (the screen,

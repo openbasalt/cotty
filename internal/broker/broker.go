@@ -1704,6 +1704,7 @@ func (b *Broker) liveStateLocked() proto.State {
 		Agents:                b.countLocked(proto.RoleAgent),
 		Shared:                b.shared,
 		Assurance:             b.assuranceLocked(),
+		AssuranceReason:       b.assuranceReasonLocked(),
 		AgentRequestsKeyboard: b.agentRequestsKeyboard,
 		CursorSince:           b.model.CursorSince(),
 		RequireConfined:       b.requireConfined,
@@ -1784,6 +1785,12 @@ func (b *Broker) statusLocked() proto.Status {
 	for c := range b.conns {
 		if c.role == proto.RoleAgent && peer.Rank(c.verdict.Assurance) <= peer.Rank(proto.AssuranceWeak) {
 			st.WeakAgents++
+			switch c.verdict.WeakKind {
+			case proto.WeakUntrustedBinary:
+				st.WeakUntrustedBinary++
+			case proto.WeakNoLandlock:
+				st.WeakNoLandlock++
+			}
 		}
 	}
 	st.RefusedAgents = b.refusedAgents
@@ -1932,6 +1939,36 @@ func (b *Broker) assuranceLocked() string {
 		}
 	}
 	return best
+}
+
+// assuranceReasonLocked says in a few words why the session's assurance
+// is weak (proto.WeakReason), "" when it is not: the broker's own binary
+// first (it makes everything weak), then the weak agents, an agent not
+// started with cotty agent before one that cotty agent started.
+func (b *Broker) assuranceReasonLocked() string {
+	if b.cfg.Insecure {
+		return ""
+	}
+	if !b.classifier.ExeTrusted {
+		return proto.WeakReason(proto.WeakUntrustedBinary)
+	}
+	kind := ""
+	for c := range b.conns {
+		if c.role != proto.RoleAgent || peer.Rank(c.verdict.Assurance) > peer.Rank(proto.AssuranceWeak) {
+			continue
+		}
+		k := c.verdict.WeakKind
+		if k == "" {
+			k = proto.WeakUnconfined
+		}
+		if kind == "" || k == proto.WeakUnconfined {
+			kind = k
+		}
+	}
+	if kind == "" {
+		return ""
+	}
+	return proto.WeakReason(kind)
 }
 
 func (b *Broker) countLocked(role string) int {

@@ -31,7 +31,7 @@ func runLs(args []string) int {
 		return 0
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tCREATED\tSIZE\tPERSONS\tAGENTS\tSHARED\tPOLICY")
+	fmt.Fprintln(tw, "NAME\tCREATED\tSIZE\tPERSONS\tAGENTS\tSHARED\tPOLICY\tASSURANCE")
 	for _, n := range names {
 		p := session.PathsFor(dir, n)
 		info, err := sessionInfo(p.Socket)
@@ -49,11 +49,23 @@ func runLs(args []string) int {
 		if t, err := time.Parse(time.RFC3339, info.Created); err == nil {
 			created = t.Local().Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%dx%d\t%d\t%d\t%v\t%s\n", n, created, info.Cols, info.Rows,
-			info.Persons, info.Agents, info.Shared, info.Policy)
+		fmt.Fprintf(tw, "%s\t%s\t%dx%d\t%d\t%d\t%v\t%s\t%s\n", n, created, info.Cols, info.Rows,
+			info.Persons, info.Agents, info.Shared, info.Policy, assuranceText(info))
 	}
 	_ = tw.Flush()
 	return 0
+}
+
+// assuranceText is the ASSURANCE column: the session's level, and for a
+// weak one the reason in a few words ("weak (untrusted cotty binary)").
+func assuranceText(info proto.Info) string {
+	switch {
+	case info.Assurance == "":
+		return "?" // a broker that does not report it
+	case info.AssuranceReason != "":
+		return info.Assurance + " (" + info.AssuranceReason + ")"
+	}
+	return info.Assurance
 }
 
 func sessionInfo(sock string) (proto.Info, error) {

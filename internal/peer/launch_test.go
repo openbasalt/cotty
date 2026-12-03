@@ -147,3 +147,47 @@ func TestLaunchForgeries(t *testing.T) {
 		})
 	}
 }
+
+// TestLaunchWeakKind: the kind says why an agent is weak, so the person is
+// not told that an agent cotty agent started was not started with it.
+func TestLaunchWeakKind(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mut  func(ts []fakeTask, in *Info, c *Classifier)
+		want string
+	}{
+		"verified":         {func([]fakeTask, *Info, *Classifier) {}, ""},
+		"untrusted broker": {func(_ []fakeTask, _ *Info, c *Classifier) { c.ExeTrusted, c.ExeReason = false, "test" }, proto.WeakUntrustedBinary},
+		"init exe copy":    {func(ts []fakeTask, _ *Info, _ *Classifier) { ts[1].exe = "/home/u/bin/cotty" }, proto.WeakUntrustedBinary},
+		"no landlock":      {func(_ []fakeTask, _ *Info, c *Classifier) { c.LandlockABI = 0 }, proto.WeakNoLandlock},
+		"init unreadable":  {func(ts []fakeTask, _ *Info, _ *Classifier) { ts[1].exe = "" }, proto.WeakUnconfined},
+		"no seccomp":       {func(ts []fakeTask, _ *Info, _ *Classifier) { ts[3].secc = 0 }, proto.WeakUnconfined},
+		"unshare init": {func(ts []fakeTask, _ *Info, _ *Classifier) {
+			ts[1].exe, ts[1].argv = "/usr/bin/unshare", []string{"unshare", "-Upf", "cotty", "mcp"}
+		}, proto.WeakUnconfined},
+		// An untrusted broker does not make a plain MCP server look like
+		// a cotty agent run: what the kernel shows comes first.
+		"untrusted broker, not cotty agent": {func(_ []fakeTask, in *Info, c *Classifier) {
+			c.ExeTrusted, c.ExeReason = false, "test"
+			in.UserNS, in.PidNS = "user:[1]", "pid:[2]"
+		}, proto.WeakUnconfined},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := launchTree()
+			c := classifier()
+			c.SeccompFilter = true
+			in := peerOf(ts[3])
+			tc.mut(ts, &in, c)
+			useProc(t, ts)
+			v := c.Classify(in)
+			if v.WeakKind != tc.want {
+				t.Fatalf("kind %q, want %q (%s)", v.WeakKind, tc.want, v.AssuranceReason)
+			}
+			if (tc.want == "") != (v.Assurance != proto.AssuranceWeak) {
+				t.Errorf("assurance %s with kind %q", v.Assurance, v.WeakKind)
+			}
+			if tc.want == proto.WeakUntrustedBinary && (v.Agent.Binding.Known || !strings.Contains(v.AssuranceReason, "does not trust")) {
+				t.Errorf("untrusted binary: binding %+v, reason %q", v.Agent.Binding, v.AssuranceReason)
+			}
+		})
+	}
+}

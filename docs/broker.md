@@ -31,9 +31,14 @@ rights can still start a confined MCP server for itself, so this keeps
 out agents that skipped `cotty agent`, not a program that is out to
 deceive you. They get `confinement_required`, the
 audit log records the refusal and the status line counts it. Without the
-option such agents are accepted and the status line shows them in red
-("1 unconfined agent"), so you always know when an agent could reach more
-than cotty shows it. `cotty share --require-confined SESSION` turns it on
+option such agents are accepted and the status line shows them in red,
+with the reason ("1 unconfined agent (not started with cotty agent)", "1
+agent from an untrusted cotty binary" for an agent `cotty agent` started
+from a cotty binary the broker does not trust, "1 agent without
+Landlock"; docs/security.md, Assurance levels), so you always know when
+an agent could reach more than cotty shows it. The broker log names each
+weak agent and why, and `cotty ls` shows the session's assurance with
+the reason (`weak (untrusted cotty binary)`). `cotty share --require-confined SESSION` turns it on
 for a running session (and closes the weak agents already connected);
 `--require-confined=false` turns it off; plain `cotty share` keeps the
 setting.
@@ -181,6 +186,35 @@ REPL, an agent CLI or any other program in front). A pending attach request come
 which is the one `a` and `x` answer, with a count of the others), and
 names from the session are cut to a few cells, so neither can push the
 lock out of the line.
+
+The line is never wider than the terminal, so it never wraps. When it
+does not fit, the client gives it up in order of importance: first what
+the agent just typed and `runs an agent` (shortened, then left out); then
+the keyboard notes, refused agents, a pending key and the hotkey help
+take short forms, and the agents and assurance segment on the right
+shortens to the assurance alone and then goes; then the alerts (attach
+request, lock, private mode, a pending agent line, weak agents, a note
+you asked for such as the reattach code) take short forms that keep
+their main facts (a lock on a program that is not a system one, or that
+the agent started); then the remaining notes go; last the session name
+and the alerts are cut, sharing the width, the session name served
+first.
+
+After the terminal changes size the client repaints the whole screen
+from its own copy of the session, then draws the status line in the new
+last row. It does not try to erase the old status line: many terminals
+(VTE, which GNOME Terminal and Ptyxis use, kitty, foot, Konsole, iTerm2)
+rewrap every row on a width change, the status row included, which may
+then take two rows anywhere on the screen before the client learns the
+new size, and some pull rows back from their scrollback when the window
+grows. As with tmux and screen, rows the terminal rewrapped come back as
+the session has them, cut at the new width the program now sees too;
+when the terminal gets shorter the rows above the cursor go, the cursor's
+row stays. While it draws, the client turns autowrap off (and restores
+the program's setting after), so a line drawn for a size the terminal
+has just left is cut at the last column instead of wrapping. The session
+is resized to each new size in order, so several quick changes end at
+the last one.
 
 The client also drops what the session's output could use to paint,
 copy into, recolour or freeze that row, or to make the person's terminal

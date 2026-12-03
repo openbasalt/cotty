@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/vt"
 	"golang.org/x/sys/unix"
 
@@ -87,7 +88,7 @@ func Run(opts Options) (Result, error) {
 		return Result{}, err
 	}
 	a := &client{opts: opts, cl: cl, rows: rows, cols: cols, filter: newFilter(rows - 1),
-		session: hello.Session, msgs: make(chan string, 8)}
+		session: hello.Session, msgs: make(chan string, 8), term: opts.Out}
 	a.emu = newLocalEmu(cols, rows-1)
 	a.status.Shared, a.status.Assurance = hello.Shared, hello.Assurance
 	// The terminal is restored on every way out, a panic included (the
@@ -152,11 +153,18 @@ type client struct {
 	status  proto.Status
 	ui      uiState
 	msgs    chan string
-	out     []byte
-	in      inputState
+	// term is where the person's terminal bytes go (opts.Out).
+	term io.Writer
+	in   inputState
 	// busySince is when a status draw first had to wait for the terminal
 	// to leave a sequence.
 	busySince time.Time
+	// repaint asks the next draw to repaint the whole screen (after a
+	// resize) instead of only the status line.
+	repaint bool
+	// resizes carries the latest session size to resizeSender (one slot:
+	// a newer size replaces one not sent yet).
+	resizes chan [2]int
 }
 
 // inputState follows the person's input across reads.
@@ -182,12 +190,18 @@ const pasteTimeout = 500 * time.Millisecond
 const forceRedraw = 100 * time.Millisecond
 
 func (a *client) write(p []byte) {
-	_, _ = a.opts.Out.Write(p)
+	if a.term == nil {
+		a.term = a.opts.Out
+	}
+	_, _ = a.term.Write(p)
 }
 
 func (a *client) loop() (Result, error) {
 	a.write([]byte("\x1b[0m\x1b[H\x1b[2J\x1b[?2004h"))
 	a.write(a.filter.margins())
+	a.resizes = make(chan [2]int, 1)
+	defer close(a.resizes)
+	go a.resizeSender()
 	input := make(chan []byte, 16)
 	go func() {
 		buf := make([]byte, 4096)
@@ -283,12 +297,7 @@ func (a *client) loop() (Result, error) {
 			schedule(5 * time.Millisecond)
 		case <-winch:
 			if r, c, err := termSize(a.opts.Out); err == nil && r >= 3 && c >= 10 {
-				a.rows, a.cols = r, c
-				a.emu.resize(c, r-1)
-				a.write(a.filter.resize(r - 1))
-				go func() {
-					_ = a.cl.Call(context.Background(), "resize", map[string]int{"rows": r - 1, "cols": c}, nil)
-				}()
+				a.resize(r, c)
 			}
 			schedule(30 * time.Millisecond)
 		case <-tick.C:
@@ -301,6 +310,47 @@ func (a *client) loop() (Result, error) {
 				schedule(20 * time.Millisecond)
 			}
 		}
+	}
+}
+
+// resize follows a change of the person's terminal to rows x cols.
+//
+// The terminal has already laid out its screen for the new size, and how
+// is up to it: many (VTE, kitty, foot, Konsole, iTerm2) rewrap every row
+// on a width change, the status row included, which may then take two
+// rows anywhere on the screen, and some pull lines back from their
+// scrollback when the window grows. So the client does not try to clear
+// what it drew before: it repaints the whole screen from its own copy of
+// the session (localEmu) and draws the status line in the last row, as
+// tmux and screen do. Lines a terminal rewrapped become the session's
+// rows again, cut at the new width the program now sees too.
+//
+// The session is resized through resizeSender, in order: several quick
+// changes end at the last size.
+func (a *client) resize(rows, cols int) {
+	a.rows, a.cols = rows, cols
+	a.emu.resize(cols, rows-1)
+	margins := a.filter.resize(rows - 1)
+	if a.filter.idle() {
+		// Keep the status row out of scrolling at once; the repaint
+		// follows within a few milliseconds.
+		a.write(margins)
+	}
+	a.repaint = true
+	select {
+	case <-a.resizes:
+	default:
+	}
+	a.resizes <- [2]int{rows - 1, cols}
+}
+
+// resizeSender resizes the session to each size it gets, one call at a
+// time, so the broker sees the sizes in the order the terminal had them.
+func (a *client) resizeSender() {
+	for sz := range a.resizes {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = a.cl.Call(ctx, "resize", map[string]int{"rows": sz[0], "cols": sz[1]}, nil)
+		cancel()
 	}
 }
 
@@ -322,6 +372,11 @@ func (a *client) redraw(now time.Time) bool {
 		a.write(abort)
 	}
 	a.busySince = time.Time{}
+	if a.repaint {
+		a.repaint = false
+		a.write(a.repaintBytes())
+		return false
+	}
 	a.drawStatus()
 	return false
 }
@@ -332,7 +387,13 @@ func (a *client) redraw(now time.Time) bool {
 func (a *client) output(p []byte) {
 	a.emu.write(p)
 	out := a.filter.Write(p)
-	if a.filter.takeTouched() && a.filter.idle() {
+	touched := a.filter.takeTouched()
+	switch {
+	case !a.filter.idle():
+	case a.repaint:
+		a.repaint = false
+		out = append(out, a.repaintBytes()...)
+	case touched:
 		out = append(out, a.statusBytes()...)
 	}
 	a.write(out)
@@ -487,29 +548,61 @@ func (a *client) drawStatus() {
 	a.write(a.statusBytes())
 }
 
-// statusBytes renders the status line draw. Before drawing it resets what
-// the program may have left that would move or garble the line: origin
-// mode, insert mode, the G0 charset and locking shift, the pen. After
-// drawing it re-sends the program's scroll margins, restores those modes,
-// the charset, the pen and the cursor, and keeps bracketed paste on.
+// statusBytes renders the status line draw (statusDraw).
 func (a *client) statusBytes() []byte {
+	x, y, visible := a.emu.cursor()
+	return statusDraw(a.filter, a.statusLine(), a.rows, x, y, visible)
+}
+
+// statusLine renders the status line for the terminal's width.
+func (a *client) statusLine() string {
 	a.ui.session = a.session
 	a.ui.now = time.Now()
-	line := renderStatus(statusSegments(a.status, a.ui), a.cols)
+	return renderStatus(statusSegments(a.status, a.ui), a.cols)
+}
+
+// repaintBytes renders a repaint of the whole screen: every session row
+// from the client's copy of the session, then the status line, inside
+// the same envelope as a status draw (drawEnvelope).
+func (a *client) repaintBytes() []byte {
+	var b strings.Builder
+	for row := 0; row < a.rows-1; row++ {
+		b.WriteString("\x1b[0m\x1b[" + strconv.Itoa(row+1) + ";1H\x1b[2K")
+		b.WriteString(a.emu.row(row))
+	}
+	b.WriteString(statusRow(a.statusLine(), a.rows))
 	x, y, visible := a.emu.cursor()
-	return statusDraw(a.filter, line, a.rows, x, y, visible)
+	return drawEnvelope(a.filter, b.String(), x, y, visible)
+}
+
+// statusRow draws line in row rows, erased first: after a resize the row
+// may still hold cells beyond the line's width.
+func statusRow(line string, rows int) string {
+	return "\x1b[0m\x1b[" + strconv.Itoa(rows) + ";1H\x1b[2K" + line
 }
 
 // statusDraw builds the draw of line in row rows, then puts the cursor at
 // x, y (session coordinates, 0-based).
 func statusDraw(f *filter, line string, rows, x, y int, visible bool) []byte {
+	return drawEnvelope(f, statusRow(line, rows), x, y, visible)
+}
+
+// drawEnvelope wraps a draw of cotty's own (the status line, a repaint).
+// Before it, it resets what the program may have left that would move or
+// garble the draw: origin mode, insert mode, the G0 charset and locking
+// shift, the pen; and it turns autowrap off, so a line that is wider than
+// the terminal (the terminal changed size and the client does not know
+// yet) is cut at the last column instead of wrapping onto another row.
+// After it, it re-sends the program's scroll margins, restores those
+// modes, autowrap, the charset, the pen and the cursor at x, y (session
+// coordinates, 0-based), and keeps bracketed paste on.
+func drawEnvelope(f *filter, body string, x, y int, visible bool) []byte {
 	var b strings.Builder
-	b.WriteString("\x1b[?25l\x1b(B\x0f\x1b[4l")
+	b.WriteString("\x1b[?25l\x1b(B\x0f\x1b[4l\x1b[?7l")
 	if f.origin {
 		b.WriteString("\x1b[?6l")
 	}
-	b.WriteString("\x1b[0m\x1b[" + strconv.Itoa(rows) + ";1H")
-	b.WriteString(line)
+	b.WriteString(body)
 	b.Write(f.curMargins())
 	row := y + 1
 	if f.origin {
@@ -529,6 +622,9 @@ func statusDraw(f *filter, line string, rows, x, y int, visible bool) []byte {
 	}
 	if f.insert {
 		b.WriteString("\x1b[4h")
+	}
+	if !f.nowrap {
+		b.WriteString("\x1b[?7h")
 	}
 	b.WriteString("\x1b[?2004h")
 	b.Write(f.pen())
@@ -584,14 +680,74 @@ func (l *localEmu) write(p []byte) {
 	l.e.ClearScrollback()
 }
 
+// resize resizes the copy of the session. A terminal that gets shorter
+// keeps the cursor's row on screen and lets the rows above it go (into
+// its scrollback); the emulator would cut the bottom rows instead, the
+// cursor's own among them, so the main screen is scrolled up first. The
+// alternate screen is left as it is: its program redraws it.
 func (l *localEmu) resize(w, h int) {
 	defer func() {
 		if recover() != nil {
 			l.reset()
 		}
 	}()
+	if p := l.e.CursorPosition(); !l.e.IsAltScreen() && p.Y >= h && h > 0 {
+		// SU scrolls the scroll region up and leaves the cursor where it
+		// is; Resize then keeps it on the last row, which holds its row.
+		_, _ = l.e.Write([]byte("\x1b[" + strconv.Itoa(p.Y-h+1) + "S"))
+		l.e.ClearScrollback()
+	}
 	l.w, l.h = w, h
 	l.e.Resize(w, h)
+}
+
+// row renders row y of the copy for a repaint: text and SGR only (no
+// hyperlinks, no control characters, whatever the emulator holds), each
+// wide character whole or, at the right edge, replaced by a space. It
+// ends with the pen reset.
+func (l *localEmu) row(y int) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = "\x1b[0m"
+		}
+	}()
+	var b strings.Builder
+	var pen uv.Style
+	for x := 0; x < l.w; {
+		c := l.e.CellAt(x, y)
+		if c == nil {
+			break
+		}
+		if c.IsZero() {
+			// The second half of a wide character (drawn with it), or a
+			// half left alone by a resize.
+			x++
+			continue
+		}
+		w := max(c.Width, 1)
+		text := cellText(c.Content)
+		if text == "" || x+w > l.w {
+			text, w = " ", 1
+		}
+		if !c.Style.Equal(&pen) {
+			b.WriteString(c.Style.Diff(&pen))
+			pen = c.Style
+		}
+		b.WriteString(text)
+		x += w
+	}
+	b.WriteString("\x1b[0m")
+	return b.String()
+}
+
+// cellText drops control characters from a cell's content.
+func cellText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func (l *localEmu) cursor() (int, int, bool) {

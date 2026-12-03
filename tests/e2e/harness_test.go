@@ -242,6 +242,7 @@ type mcpClient struct {
 	rd      *bufio.Reader
 	id      int
 	logPath string
+	stderr  *lockedBuffer
 	mu      sync.Mutex
 	seen    bytes.Buffer
 }
@@ -249,7 +250,32 @@ type mcpClient struct {
 func startMCP(t *testing.T, args ...string) *mcpClient {
 	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "mcp.log")
-	cmd := exec.Command(cottyBin(t), append([]string{"mcp", "--log", logPath}, args...)...)
+	return startMCPCmd(t, append([]string{cottyBin(t), "mcp", "--log", logPath}, args...), logPath)
+}
+
+// lockedBuffer is a bytes.Buffer safe to read while a command writes it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// startMCPCmd runs argv (cotty mcp, or a launcher that runs it) as the
+// MCP server; logPath is the server's --log file.
+func startMCPCmd(t *testing.T, argv []string, logPath string) *mcpClient {
+	t.Helper()
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = cleanEnv()
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -259,15 +285,15 @@ func startMCP(t *testing.T, args ...string) *mcpClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &lockedBuffer{}
+	cmd.Stderr = stderr
 	// The test process has no controlling terminal of a cotty session, but
 	// own its own session anyway, as an agent CLI's child would.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	c := &mcpClient{t: t, cmd: cmd, in: in, rd: bufio.NewReaderSize(out, 1<<20), logPath: logPath}
+	c := &mcpClient{t: t, cmd: cmd, in: in, rd: bufio.NewReaderSize(out, 1<<20), logPath: logPath, stderr: stderr}
 	t.Cleanup(func() {
 		_ = in.Close()
 		done := make(chan struct{})

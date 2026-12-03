@@ -37,9 +37,10 @@ import (
 //     own choice is remembered in paste.
 //
 // It also tracks the state the status line draw has to reset and restore
-// (SGR pen, G0 charset and locking shift, insert mode, origin mode, scroll
-// margins, synchronized output), so the status line can be drawn without
-// DECSC/DECRC (which would clobber the program's own saved cursor).
+// (SGR pen, G0 charset and locking shift, insert mode, origin mode,
+// autowrap, scroll margins, synchronized output), so the status line can
+// be drawn without DECSC/DECRC (which would clobber the program's own
+// saved cursor).
 //
 // The filter's parser follows the terminal's: ESC anywhere starts a new
 // sequence, CAN and SUB abort one, C0 controls inside a sequence are
@@ -69,6 +70,7 @@ type filter struct {
 	shift   int    // locking shift into GL: 0 G0 (SI), 1 G1 (SO), 2 G2, 3 G3
 	insert  bool   // IRM
 	origin  bool   // DECOM
+	nowrap  bool   // the program turned autowrap (DECAWM) off
 	sync    bool   // synchronized output (mode 2026)
 	paste   bool   // the program asked for bracketed paste
 	top     int    // scroll margins, session rows
@@ -376,6 +378,7 @@ func (f *filter) resetState() {
 	f.shift = 0
 	f.insert = false
 	f.origin = false
+	f.nowrap = false
 	f.sync = false
 }
 
@@ -564,6 +567,8 @@ func (f *filter) privateModes(params string, final byte) []byte {
 			continue
 		case "6":
 			f.origin = set
+		case "7":
+			f.nowrap = !set
 		case "2026":
 			f.sync = set
 		case "1049", "47", "1047":

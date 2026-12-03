@@ -351,16 +351,25 @@ func TestShellIntPromptAfterPrivate(t *testing.T) {
 	} {
 		t.Run(sh.name, func(t *testing.T) {
 			withHomeFiles(t, sh.files)
-			p, a, _ := newShellSession(t, sh.path)
+			p, a, name := newShellSession(t, sh.path)
 			waitIntegration(t, a)
 			secret := marker("SECRETC")
 			p.setPrivate(t, a, true)
 			p.run("echo "+secret, secret)
 			p.setPrivate(t, a, false)
 			time.Sleep(500 * time.Millisecond)
+			// bash redraws after a one column PTY resize (broker.go,
+			// redrawAfterPrivate): the person's terminal keeps one status
+			// line, in its last row.
+			if why := statusProblem(p.screen(), name); why != "" {
+				t.Errorf("status line after the redraw: %s\n%s", why, strings.Join(p.screen(), "\n"))
+			}
 			after := marker("after")
 			p.typ("echo " + after)
 			a.waitScreen("echo "+after, 5*time.Second)
+			if why := statusProblem(p.screen(), name); why != "" {
+				t.Errorf("status line after typing: %s\n%s", why, strings.Join(p.screen(), "\n"))
+			}
 			if strings.Contains(a.screenText(), secret) {
 				t.Fatalf("private output readable:\n%s", a.screenText())
 			}

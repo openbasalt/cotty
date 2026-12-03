@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Attach: after the terminal window changed size, an old copy of the
+  status line could stay in the middle of the screen, with its end
+  wrapped onto the row below. Terminals that rewrap rows on a width
+  change (VTE in GNOME Terminal and Ptyxis, kitty, foot, Konsole) had
+  rewrapped the old status row before the client knew the new size, and
+  the client only drew the new line at the bottom. The client now
+  repaints the whole screen from its copy of the session after a resize
+  (as tmux and screen do), keeps the cursor's row when the window gets
+  shorter, turns autowrap off while it draws so a line drawn for the old
+  width is cut instead of wrapped, and resizes the session to each size
+  in order, so several quick changes end at the last one. The status
+  line is laid out by priority when it does not fit: what the agent
+  typed and other notes go first, the session name and the alerts stay,
+  shortened and then cut (docs/broker.md, Status line and hotkeys).
+- An agent that `cotty agent` started from a cotty binary the broker does
+  not trust (a build in your home directory) was reported as "1
+  unconfined agent (not started with cotty agent)". It is still weak,
+  and its session binding is still not enforced (the trust rule is
+  unchanged), but every report now says why: the status line reads "1
+  agent from an untrusted cotty binary" ("1 agent without Landlock" for
+  `--allow-no-landlock`), `cotty ls` has an ASSURANCE column (`weak
+  (untrusted cotty binary)`), the state has `assurance_reason`, the
+  person's status counts weak agents by reason, and the broker log names
+  each weak agent with its reason. `cotty agent` warns at start when its
+  own binary would not be trusted by sessions, and `cotty doctor` says
+  what follows for agents (docs/security.md, Assurance levels).
 - Masking: `term_mask` for a configured secret whose value cannot be read
   or put on the list now answers the new error `secret_unavailable`.
   It used to answer `unsupported`, which the MCP server explained as "no

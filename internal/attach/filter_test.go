@@ -324,14 +324,25 @@ func TestStatusDrawResetsAndRestores(t *testing.T) {
 	f := newFilter(23)
 	f.Write([]byte("\x1b[5;20r\x1b[?6h\x1b[4h\x1b)0\x1b(0\x0e\x1b[31m"))
 	got := string(statusDraw(f, "LINE", 24, 4, 9, true))
-	want := "\x1b[?25l\x1b(B\x0f\x1b[4l\x1b[?6l\x1b[0m\x1b[24;1HLINE" +
-		"\x1b[5;20r\x1b[?6h\x1b(0\x0e\x1b[4h\x1b[?2004h\x1b[0m\x1b[31m\x1b[6;5H\x1b[?25h"
+	want := "\x1b[?25l\x1b(B\x0f\x1b[4l\x1b[?7l\x1b[?6l\x1b[0m\x1b[24;1H\x1b[2KLINE" +
+		"\x1b[5;20r\x1b[?6h\x1b(0\x0e\x1b[4h\x1b[?7h\x1b[?2004h\x1b[0m\x1b[31m\x1b[6;5H\x1b[?25h"
 	if got != want {
 		t.Errorf("draw:\n got %q\nwant %q", got, want)
 	}
 	plain := string(statusDraw(newFilter(23), "L", 24, 0, 0, false))
-	if plain != "\x1b[?25l\x1b(B\x0f\x1b[4l\x1b[0m\x1b[24;1HL\x1b[1;23r\x1b[?2004h\x1b[0m\x1b[1;1H" {
+	if plain != "\x1b[?25l\x1b(B\x0f\x1b[4l\x1b[?7l\x1b[0m\x1b[24;1H\x1b[2KL\x1b[1;23r\x1b[?7h\x1b[?2004h\x1b[0m\x1b[1;1H" {
 		t.Errorf("plain draw: %q", plain)
+	}
+	// A program that turned autowrap off keeps it off; a reset turns it
+	// back on.
+	f = newFilter(23)
+	f.Write([]byte("\x1b[?7l"))
+	if d := string(statusDraw(f, "L", 24, 0, 0, false)); strings.Contains(d, "\x1b[?7h") || !strings.Contains(d, "\x1b[?7l") {
+		t.Errorf("autowrap off: %q", d)
+	}
+	f.Write([]byte("\x1bc"))
+	if d := string(statusDraw(f, "L", 24, 0, 0, false)); !strings.Contains(d, "\x1b[?7h") {
+		t.Errorf("autowrap after RIS: %q", d)
 	}
 }
 
