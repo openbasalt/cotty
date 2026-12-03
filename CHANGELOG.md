@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `cotty doctor` has an `ssh` line, and docs/confinement.md a paragraph,
+  explaining why ssh from a confined agent stops with `Bad owner or
+  permissions on /etc/ssh/ssh_config.d/...` (root-owned files appear
+  owned by nobody in the agent's user namespace). The agent still gets
+  no ssh keys; ssh works in the shared session.
 - `cotty new --help` and `cotty attach --help` list the session keys
   behind the `Ctrl-]` prefix.
 - `cotty agent` sums up home entries that resolve outside `$HOME` in one

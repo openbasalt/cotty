@@ -74,6 +74,22 @@ nothing else gets them) and removes allowed ones with `drop`. The agent
 gets `COTTY_AGENT=<profile>`, `COTTY_AGENT_DIR` and `COTTY_ASSURANCE`;
 other `COTTY_*` variables never pass.
 
+Owners: the agent's user namespace maps only your uid and gid, so files
+owned by root (and by anyone else) appear owned by `nobody` inside. Most
+programs do not care; those that check owners do. ssh is the common one:
+from the agent it stops before connecting with `Bad owner or permissions
+on /etc/ssh/ssh_config.d/...` (or `/etc/ssh/ssh_config`), because ssh
+refuses a configuration file that is not owned by root or by you. The
+message is about this view, not about your files. Fixing it would not
+give the agent ssh anyway: `~/.ssh`, the ssh-agent socket and
+`SSH_AUTH_SOCK` are hidden on purpose, so the agent has no key of yours.
+ssh and git over ssh work in the shared session, where they run with
+your rights and you see each command (`--policy confirm` makes you
+approve each line an agent sends). `cotty doctor` shows this as its
+`ssh` line when the system has root-owned ssh client configuration.
+sudo and other setuid programs fail inside for the same reason and
+because of no_new_privs.
+
 ### The agent endpoint
 
 Every session shared with agents has a socket in

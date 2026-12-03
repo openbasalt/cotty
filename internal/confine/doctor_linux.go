@@ -165,6 +165,10 @@ func Doctor() Report {
 	display, dStatus, dExplain := displayState()
 	add("display", dStatus, display, dExplain)
 
+	if v, ex := sshState("/etc/ssh", os.Getuid()); v != "" {
+		add("ssh", "info", v, ex)
+	}
+
 	f := Features{LandlockABI: abi, Seccomp: seccompOK}
 	if cgStatus == "ok" {
 		f.Cgroup = "ok"
@@ -241,6 +245,36 @@ func cgroupState() (string, string, string) {
 		return "delegated " + cur, "ok", "No systemd user manager answers; cotty agent creates a child of your current cgroup instead."
 	}
 	return cur, "warn", "No systemd user manager and the current cgroup is not delegated to you: agents run without a cgroup of their own."
+}
+
+// sshState explains what ssh does inside cotty agent: the agent has no
+// keys (~/.ssh is hidden, no agent socket), and with system ssh client
+// configuration owned by root, ssh stops before connecting with "Bad
+// owner or permissions": only the person's uid is mapped in the agent's
+// user namespace, so root-owned files appear owned by nobody, and ssh
+// refuses configuration files not owned by root or the caller. It
+// returns "" when this system has no ssh client configuration.
+func sshState(etcSSH string, uid int) (string, string) {
+	files := []string{filepath.Join(etcSSH, "ssh_config")}
+	if more, err := filepath.Glob(filepath.Join(etcSSH, "ssh_config.d", "*")); err == nil {
+		files = append(files, more...)
+	}
+	n := 0
+	for _, f := range files {
+		var st unix.Stat_t
+		if unix.Stat(f, &st) == nil && int(st.Uid) != uid {
+			n++
+		}
+	}
+	if n == 0 {
+		return "", ""
+	}
+	return "no ssh inside cotty agent",
+		"The agent has none of your ssh keys or ssh-agent (~/.ssh and the agent socket are hidden), by design. " +
+			"ssh run by the agent stops even earlier, with \"Bad owner or permissions on /etc/ssh/ssh_config...\": inside the agent's user namespace " +
+			"only your uid is mapped, so root-owned files appear owned by nobody, and ssh refuses such a configuration file. " +
+			"That message is about the confinement, not about your files. ssh and git over ssh work in the shared session, " +
+			"with your keys, where you see every command (an agent types there through the cotty MCP tools; --policy confirm makes you approve each line)."
 }
 
 func displayState() (string, string, string) {
