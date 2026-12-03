@@ -67,7 +67,7 @@ start_guard() {
 # guard-tagged agent without layer 2 would lower the level to confined.
 assurance() {
 	local out
-	out=$("$COTTY" agent --quiet --profile generic --project "$W" --ro "$(dirname "$PROBE")" -- \
+	out=$("$COTTY" agent --quiet --profile generic --session "$S" --project "$W" --ro "$(dirname "$PROBE")" -- \
 		sh -c '"$1" agent-state "$COTTY_AGENT_DIR/$2.sock"' sh "$PROBE" "$S" 2>/dev/null </dev/null)
 	echo "$out" | sed -n 's/^session=\([a-z]*\).*/\1/p'
 }

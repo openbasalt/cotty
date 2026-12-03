@@ -10,7 +10,7 @@ optional, see [guard.md](guard.md).
 
 ```
 cotty agent [--profile P] [--project DIR] [--ro PATH] [--rw PATH] [--agent-dir DIR] [--no-mcp]
-            [--allow-git-init] [--allow-git-links] [--allow-abstract-sockets] [--allow-no-landlock] [--quiet] [--] CMD [ARGS...]
+            [--allow-git-init] [--allow-git-links] [--allow-abstract-sockets] [--allow-no-landlock] [--quiet] [--verbose] [--] CMD [ARGS...]
 cotty agent --profile claude              # runs the profile's own command
 cotty agent --list-profiles
 cotty agent --dry-run -- claude -p hi     # print the computed plan as JSON
@@ -74,6 +74,22 @@ nothing else gets them) and removes allowed ones with `drop`. The agent
 gets `COTTY_AGENT=<profile>`, `COTTY_AGENT_DIR` and `COTTY_ASSURANCE`;
 other `COTTY_*` variables never pass.
 
+Owners: the agent's user namespace maps only your uid and gid, so files
+owned by root (and by anyone else) appear owned by `nobody` inside. Most
+programs do not care; those that check owners do. ssh is the common one:
+from the agent it stops before connecting with `Bad owner or permissions
+on /etc/ssh/ssh_config.d/...` (or `/etc/ssh/ssh_config`), because ssh
+refuses a configuration file that is not owned by root or by you. The
+message is about this view, not about your files. Fixing it would not
+give the agent ssh anyway: `~/.ssh`, the ssh-agent socket and
+`SSH_AUTH_SOCK` are hidden on purpose, so the agent has no key of yours.
+ssh and git over ssh work in the shared session, where they run with
+your rights and you see each command (`--policy confirm` makes you
+approve each line an agent sends). `cotty doctor` shows this as its
+`ssh` line when the system has root-owned ssh client configuration.
+sudo and other setuid programs fail inside for the same reason and
+because of no_new_privs.
+
 ### The agent endpoint
 
 Every session shared with agents has a socket in
@@ -92,6 +108,37 @@ socket, read-only into the confinement. So:
   a session (read-only mount), and connecting needs no write access;
 - the main session sockets, metadata and broker logs, in
   `$XDG_RUNTIME_DIR/cotty/` itself, are not visible.
+
+Which of those sessions the agent may use is its binding:
+
+```
+cotty agent --session work --session build -- claude
+cotty agent --all-sessions -- claude
+```
+
+Without `--session` or `--all-sessions` the agent reaches no session (the
+banner says so). The launcher writes the binding into the argv of the
+init stage, pid 1 of the agent's pid namespace (`--cotty-sessions=work,build`);
+each broker reads it from `/proc` after checking that this pid 1 is the
+trusted cotty binary running the init stage (docs/security.md, Agent
+scope), and refuses an agent connection for any other session with
+`not_bound`, `info` included, so `term_sessions` does not list it. The
+agent cannot change that argv: the init stage is not dumpable, the agent
+holds no capability in its user namespace and seccomp refuses ptrace,
+`process_vm_writev` and new user namespaces. `COTTY_AGENT_SESSIONS` in
+the agent's environment repeats the binding for `cotty mcp` (it lists
+only those sessions, and makes the only one the default); the brokers
+never read it.
+
+`--all-sessions` binds the agent to every shared session whose terminal
+does not run an agent. Sessions are bound by name: a session that ends
+and is started again under the same name is the same session to the
+binding.
+
+Run the agent in a terminal of its own. A session whose terminal runs
+`cotty agent` (or `cotty mcp`, or anything in a `cotty-agent*` cgroup) is
+out of every agent's reach while it runs, its own agent included
+(docs/broker.md, A session that runs an agent).
 
 On Landlock ABI 9 and later the directory is also on the list of pathname
 sockets the agent may connect to.
@@ -151,9 +198,18 @@ the real git directory of a `.git` gitfile when it lies in the project):
   of the agent's choosing, and it cannot be created in advance (git
   would refuse to work), so when the agent creates one, cotty removes it
   and stops the agent;
-- a project without `.git` gets an empty read-only `.git` directory for
-  the run (removed afterwards when no other agent uses it), so `git init`
-  inside fails; `--allow-git-init` turns this off;
+- a project without `.git` stays without one: nothing is created there,
+  so the agent's tools do not take the project for a repository. The
+  launcher watches the project's top directory (inotify, outside) while
+  the agent runs; a `.git` that appears there (`git init`, a gitfile, a
+  link, a directory moved in) is moved aside to
+  `.git.cotty-quarantine-XXXXXXXX` and the agent is stopped. It is moved,
+  not removed, because you share the session and may have run `git init`
+  yourself: move it back in that case. To create a repository while an
+  agent runs, start the agent after `git init`, or use
+  `--allow-git-init`, which turns the watch off. An empty `.git` left by
+  an older cotty (versions before this one placed one for the run) is
+  kept read-only, with a note asking you to remove it;
 - repositories the agent creates (a new `.git` anywhere down to six
   levels) are listed when it exits: their hooks and config would run with
   your rights when you use git there, and `git status` in the project
@@ -170,8 +226,7 @@ Paths `.gitmodules` names are protected wherever they are.
 The files cotty creates first (empty `hooks/` and `config.worktree`,
 hook manager configuration, include files, scripts) stay in the project
 after the run, so a later run finds them in place; remove them yourself
-if you do not want them. Only the empty `.git` of a project without one
-is removed.
+if you do not want them.
 
 Planted configuration is used as soon as anything runs git in that
 repository, also while the agent still runs: a shell prompt that shows
@@ -361,7 +416,10 @@ and their targets are read-only too when they lie in a directory the
 agent may write. When an `rw` entry is itself a link whose target is
 visible (`~/.claude -> ~/dotfiles/claude` with the dotfiles repository
 as the project), the protected and hidden paths below it are put in
-place at the target. `hide` covers a directory under an `rw` entry with
+place at the target. Entries whose real path lies outside `$HOME` are
+bound at their place; the start report sums them up in one note (how
+many, and the directory they lead to), and `--verbose` lists each one.
+`hide` covers a directory under an `rw` entry with
 an empty tmpfs inside, so what is there outside is neither readable nor
 writable by the agent; it is created empty outside when missing, a link
 or file there refuses the start, the start fails if the directory

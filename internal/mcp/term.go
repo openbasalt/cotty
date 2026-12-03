@@ -70,6 +70,9 @@ const (
 	defaultTimeout = 30 * time.Second
 	maxTimeout     = 300 * time.Second
 	statePoll      = 250 * time.Millisecond
+	// runSettle is how long the output must be quiet, with a shell back at
+	// its line editor, before term_run reports done.
+	runSettle = 150 * time.Millisecond
 )
 
 func timeoutOf(sec int) time.Duration {
@@ -89,6 +92,12 @@ func (s *Server) termSessions(ctx context.Context) result {
 		return errResult(err)
 	}
 	if len(list) == 0 {
+		if _, all, ok := s.binding(); ok && !all {
+			// Bound by cotty agent: the person's sharing is not what is
+			// missing, or not all of it (review 2026-12-03: an agent told
+			// the person to share a session that was shared already).
+			return result{status: "sessions=0", text: s.hint(errNoSession)}
+		}
 		return result{status: "sessions=0", text: "No terminal session is shared with agents. " + hints[errNoSession]}
 	}
 	var b strings.Builder
@@ -104,6 +113,10 @@ func (s *Server) termSessions(ctx context.Context) result {
 	}
 	if len(list) > 1 && s.Session == "" {
 		b.WriteString("Pass session to the other tools.\n")
+	}
+	if _, all, ok := s.binding(); ok && !all {
+		b.WriteString("Only the sessions `cotty agent` started you for are listed. Another session is not reachable for you even when " +
+			"the person shares it: the person has to start you again with `cotty agent --session NAME` for it.\n")
 	}
 	return result{status: fmt.Sprintf("sessions=%d", len(list)), text: strings.TrimRight(b.String(), "\n")}
 }
@@ -368,11 +381,15 @@ func (s *Server) termWait(ctx context.Context, a waitArgs) result {
 
 // termRun types a command with Enter and waits until the shell is back.
 //
-// "Back" means: no output for idle_ms, the foreground process group is
-// the one that was in front when the command was typed (the shell), and,
-// when the shell reports prompts (OSC 133), it is at its prompt. A secret
-// prompt, private mode or a full-screen program end the wait early with
-// their own status.
+// "Back" means, when the broker reports it (state.shell.line_editor): a
+// shell waits at its line editor again, read from the PTY and /proc, after
+// output that followed the command, and the output has been quiet for a
+// moment (runSettle). Printed OSC 133 marks add the exit code but do not
+// decide. With an older broker: no output for idle_ms, the foreground
+// process group is the one that was in front when the command was typed
+// (the shell), and, when the shell reports prompts (OSC 133), it is at its
+// prompt. A secret prompt, private mode or a full-screen program end the
+// wait early with their own status.
 func (s *Server) termRun(ctx context.Context, a runArgs) result {
 	cmd := strings.TrimRight(a.Command, "\r\n")
 	if strings.TrimSpace(cmd) == "" {
@@ -422,6 +439,10 @@ func (s *Server) termRun(ctx context.Context, a runArgs) result {
 		return fail(err)
 	}
 	typedAt := time.Now()
+	seq0, marks0 := sent.OutputSeq, sc0.State.Shell.Marks
+	settle := min(idle, runSettle)
+	editorKnown := sc0.State.Shell.LineEditor != nil
+	marksMoved := false
 
 	status := ""
 	waitingInput := false
@@ -464,12 +485,20 @@ func (s *Server) termRun(ctx context.Context, a runArgs) result {
 			status = statusRunning
 			break
 		}
-		wr, err := s.waitWatch(ctx, ac, proto.WaitArgs{For: proto.WaitIdle, IdleMS: idle.Milliseconds(),
+		quiet := idle
+		if editorKnown {
+			quiet = settle
+		}
+		wr, err := s.waitWatch(ctx, ac, proto.WaitArgs{For: proto.WaitIdle, IdleMS: quiet.Milliseconds(),
 			TimeoutMS: min(rem, 5*time.Second).Milliseconds()}, true)
 		if err != nil {
 			return fail(err)
 		}
 		st = wr.State
+		editor := st.Shell.LineEditor
+		if editor != nil {
+			editorKnown = true
+		}
 		switch {
 		case st.SecretInput == proto.SecretActive:
 			status = statusSecretPrompt
@@ -477,11 +506,18 @@ func (s *Server) termRun(ctx context.Context, a runArgs) result {
 			status = statusPrivate
 		case st.PendingConfirmation != nil:
 			status = statusConfirmation
+		case wr.Matched && editor != nil && *editor && wr.OutputSeq != seq0 && time.Since(typedAt) >= settle:
+			// A shell waits at its line editor again, after output that
+			// followed the command (the PTY and /proc say so, not marks a
+			// program can print).
+			status = statusDone
+			marksMoved = st.Shell.Marks > marks0
 		case wr.Matched && time.Since(typedAt) >= idle:
 			back := shellPID == 0 || st.Foreground == nil || st.Foreground.PID == shellPID
 			switch {
 			case back && st.Shell.Integration && st.Shell.AtPrompt:
 				status = statusDone
+				marksMoved = true
 			case back && !st.Shell.Integration:
 				// Without prompt marks a quiet shell in front may still be
 				// running a builtin that waits for input (read x): done
@@ -524,7 +560,7 @@ func (s *Server) termRun(ctx context.Context, a runArgs) result {
 	fmt.Fprintf(&b, "status: %s\n", status)
 	switch status {
 	case statusDone:
-		if st.Shell.Integration && st.Shell.ExitCode != nil {
+		if st.Shell.Integration && marksMoved && st.Shell.ExitCode != nil {
 			fmt.Fprintf(&b, "exit_code: %d (reported by the shell)\n", *st.Shell.ExitCode)
 		} else {
 			b.WriteString("exit_code: unknown (the shell does not report it; run `echo $?` if you need it)\n")

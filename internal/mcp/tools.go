@@ -43,9 +43,11 @@ func toolList() []tool {
 	writes := map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
 	return []tool{
 		{Name: "term_sessions", Title: "Shared terminal sessions", Annotations: readOnly,
-			Description: "List the terminal sessions the person shared with agents: name, size, input policy, people and agents attached. " +
-				"Sessions the person did not share are never listed; if none is, ask the person to start one with `cotty new --ai` " +
-				"or to run `cotty share NAME`.",
+			Description: "List the terminal sessions you may use: name, size, input policy, people and agents attached. " +
+				"Only sessions the person shared with agents are listed, and when you were started by `cotty agent`, only those it " +
+				"started you for (--session NAME, or every shared one with --all-sessions); other sessions are neither listed nor named. " +
+				"If none is listed, ask the person to share one (`cotty new --ai`, `cotty share NAME`) and, if you run under " +
+				"`cotty agent`, to start you with `--session NAME` for it: sharing alone does not make a session reachable then.",
 			InputSchema: obj(map[string]any{})},
 		{Name: "term_read", Title: "Read the terminal", Annotations: readOnly,
 			Description: "Read the shared terminal as you are allowed to see it: the current screen (mode=screen, default) " +
@@ -114,7 +116,8 @@ func toolList() []tool {
 		{Name: "term_mask", Title: "Mask a secret by name", Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
 			Description: "Ask cotty to hide a known secret, by the name the person gave it in cotty's secret sources (for example GITHUB_TOKEN), " +
 				"in everything you read from now on; it then reads [masked:NAME]. You never receive the value. Use it before a command " +
-				"that may print that secret. Errors: unknown_secret (no such name), unsupported (no secret sources configured).",
+				"that may print that secret. Errors: unknown_secret (no such name), unsupported (no secret sources configured), " +
+				"secret_unavailable (configured, but its value could not be read now).",
 			InputSchema: obj(map[string]any{
 				"name":    str("the secret's name"),
 				"session": str(sessionDesc),

@@ -33,12 +33,14 @@ channels are opt-in.
   `cat ~/.config/x/token` prints a secret cotty does not know about.
 - Not a guard for secrets typed with echo on. `export TOKEN=...` is visible
   to the agent unless you turned on private mode first or the value is on
-  the masking list. Private mode hides the rows, not the shell's history:
-  once it is off, an agent can draw the command again (Up, `history`,
-  `!!`, a zsh autosuggestion) and read it. Under `--policy confirm` the
-  keys and characters that recall history are refused to agents in bash
-  and zsh; under the default policy nothing stops it. Start such a command
-  with a space and have the shell skip it (bash
+  the masking list. In the session's own bash or zsh, cotty's shell
+  integration keeps command lines typed in private mode out of the
+  history; in a nested shell, over ssh or in a REPL it cannot, and the
+  status line says "history not covered": there an agent can draw the
+  command again once private mode is off (Up, `history`, `!!`, an
+  autosuggestion). Under `--policy confirm` the keys and characters that
+  recall history are refused to agents in bash and zsh. Start such a
+  command with a space and have the shell skip it (bash
   `HISTCONTROL=ignorespace`, zsh `setopt HIST_IGNORE_SPACE`), or put the
   value on the masking list.
 - Not a defence against a malicious kernel or root.
@@ -79,6 +81,11 @@ the session. It keeps out agents that did not go through `cotty agent`;
 it is not proof against a program that already runs with all your rights,
 which can start a confined MCP server for itself. What each level stops,
 case by case, is in docs/security.md.
+
+Which sessions an agent reaches is enforced by the broker for confined
+agents only: `cotty agent` records the binding where the agent cannot
+change it. An agent started without `cotty agent` (weak) can reach every
+shared session; `--require-confined` keeps such agents out.
 
 ## Requirements
 
@@ -124,14 +131,21 @@ programs and forgets every tag, registration and protection.
 ## Quick start
 
 ```
-cotty new --ai --name work          # a shared session, you are attached
-cotty agent -- claude               # in another terminal: the agent, confined
+cotty new --ai --name work                 # a shared session, you are attached
+cotty agent --session work -- claude       # in another terminal: the agent, confined
 ```
+
+`--session` names the sessions the agent may use (repeat it for more, or
+`--all-sessions`); without it the agent reaches no session. A session
+whose terminal runs an agent (you started `cotty agent` or an agent CLI
+in it) is out of every agent's reach while that agent runs, so start the
+agent in a terminal of its own, or in a session you do not share with it.
 
 Inside the agent, the `cotty` MCP tools (`term_read`, `term_run`,
 `term_type`, `term_wait` and others) act on the shared session. Press
 `Ctrl-]` then `?` in the session for the hotkeys: take the keyboard,
-private mode, approve an agent command, show the reattach code, detach.
+private mode, approve an agent command, show the reattach code, detach
+(`cotty new --help` and `cotty attach --help` list them too).
 `cotty secrets add NAME` puts a value on the masking list by reference;
 the value is never printed.
 
@@ -141,7 +155,9 @@ session, never sent, and the session proves it back, so a program that
 took the session socket's place learns nothing and is refused; while you
 are attached elsewhere, that client also approves the new one. With
 several sessions, `cotty attach`, `share` and `kill` need the session
-name.
+name. A session nobody is attached to ends with `cotty kill NAME`
+without the code, so a lost code costs the session's screen, not the
+name; it is never reattached without the code.
 
 `cotty agent` refuses some setups unless told otherwise:
 `--allow-git-init` lets the agent create a repository in a project

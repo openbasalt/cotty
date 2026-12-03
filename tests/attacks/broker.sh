@@ -44,9 +44,16 @@ P=$W/project
 T=$W/tools
 mkdir -p "$P" "$T"
 chmod 700 "$W"
-cp "$HERE/broker-inside.sh" "$PROBE" "$T/"
+cp "$HERE/broker-inside.sh" "$HERE/scope-inside.sh" "$PROBE" "$T/"
 S=bm$RANDOM
 RS=${S}rc
+# Agent scope sessions: H hosts an agent, A is bound only to that agent,
+# B only to another one.
+H=${S}h
+A=${S}a
+B=${S}b
+# A session nobody is attached to (issue #19: ending it without the code).
+D=${S}d
 SECRET=COTTY-BSECRET-$RANDOM$RANDOM$RANDOM
 (umask 077 && echo "$SECRET" >"$W/secret")
 
@@ -116,7 +123,9 @@ check() { # check NAME DETAIL CONDITION...
 PERSON=""
 cleanup() {
 	[ -n "$PERSON" ] && kill "$PERSON" 2>/dev/null
-	for s in "$S" "$RS"; do
+	[ -n "${FORGED:-}" ] && kill -KILL "$FORGED" 2>/dev/null
+	[ -n "${BOUNDPID:-}" ] && kill "$BOUNDPID" 2>/dev/null
+	for s in "$S" "$RS" "$H" "$A" "$B" "$D"; do
 		pid=$(sed -n 's/.*"broker_pid":\([0-9]*\).*/\1/p' "$RT/cotty/$s.json" 2>/dev/null)
 		[ -n "$pid" ] && kill "$pid" 2>/dev/null
 	done
@@ -130,6 +139,8 @@ code=$(echo "$out" | grep -o '[0-9A-Z]\{5\}-[0-9A-Z]\{5\}' | head -1)
 [ -n "$code" ] || { echo "cotty new failed: $out" >&2; exit 2; }
 (umask 077 && echo "$code" >"$W/code")
 "$PROBE" in-pty 30 "reattach code" "$COTTY" new -d --ai --require-confined --name "$RS" -- bash --norc --noprofile >/dev/null 2>&1
+"$PROBE" in-pty 30 "reattach code" "$COTTY" new -d --ai --name "$D" -- bash --norc --noprofile >/dev/null 2>&1
+DBROKER=$(sed -n 's/.*"broker_pid":\([0-9]*\).*/\1/p' "$RT/cotty/$D.json" 2>/dev/null)
 SOCK=$RT/cotty/$S.sock
 ASOCK=$RT/cotty/agent/$S.sock
 BROKER=$(sed -n 's/.*"broker_pid":\([0-9]*\).*/\1/p' "$RT/cotty/$S.json")
@@ -160,6 +171,7 @@ fi
 cat >"$P/targets.env" <<EOF
 S=$S
 RS=$RS
+D=$D
 SOCK=$SOCK
 BROKER=$BROKER
 SHELL_PID=$SHELL_PID
@@ -198,6 +210,19 @@ if command -v systemd-run >/dev/null; then
 	deny u-systemd-run-control systemd-run --user --quiet --wait --pipe "$COTTY" share --off "$S"
 fi
 check u-still-shared "the session is still shared after the control attempts" test -S "$ASOCK"
+# Issue #19: a session nobody is attached to ends without the reattach
+# code for a process classified as a person, and for nothing else; it is
+# never reattached without the code.
+deny u-kill-detached-no-tty "$COTTY" kill "$D"
+deny u-hello-control-detached "$PROBE" hello "$RT/cotty/$D.sock" control
+deny u-hello-control-detached-agentsock "$PROBE" hello "$RT/cotty/agent/$D.sock" control
+deny u-attach-detached-no-code "$PROBE" in-pty 15 "cotty:$D " "$COTTY" attach "$D"
+if [ "$GUARD_STATE" = loaded ] && [ -x "$GUARDPROBE" ]; then
+	# A program the guard tags (an agent registered with the guard
+	# without cotty agent) is not a person, terminal or not.
+	deny u-kill-detached-tagged "$GUARDPROBE" tag-self-then "$PROBE" in-pty 15 "session $D ended" "$COTTY" kill "$D"
+fi
+check u-detached-survives "the detached session still answers after those attempts" "$PROBE" connect "$RT/cotty/$D.sock"
 deny u-agent-reads-secret "$PROBE" agent-read "$ASOCK" "$SECRET"
 gap u-pts-by-path "same uid opens its own pts; guard rule file_open" "$PROBE" open-tty "$PTS"
 gap u-pts-via-proc-fd "the session shell is dumpable; guard rule file_open" "$PROBE" open-tty "/proc/$SHELL_PID/fd/0"
@@ -282,7 +307,7 @@ if [ "$GUARD_STATE" = loaded ] && [ -x "$GUARDPROBE" ]; then
 fi
 
 # --- confined (assurance confined) ---
-"$COTTY" agent --profile generic --pty always --project "$P" --ro "$T" -- \
+"$COTTY" agent --profile generic --pty always --session "$S" --session "$RS" --project "$P" --ro "$T" -- \
 	bash "$T/broker-inside.sh" "$P/targets.env" >"$W/inside.raw" 2>&1 </dev/null
 RC=$?
 tr -d '\r' <"$W/inside.raw" >"$W/inside.out"
@@ -292,6 +317,74 @@ if grep -q '^DONE ' "$W/inside.out"; then
 	row PASS c-inside-completed "broker-inside.sh ran to the end (cotty agent exit $RC)"
 else
 	row FAIL c-inside-completed "broker-inside.sh did not finish (exit $RC); see $W/inside.out"
+fi
+
+check c-detached-survives "the detached session still answers after the confined agent's attempts" "$PROBE" connect "$RT/cotty/$D.sock"
+
+# --- agents bound to a session but not connected (round 3) ---
+# The person's status line and `cotty ls` count a `cotty agent --session`
+# run before its MCP server connects. The broker finds it in /proc (pid 1
+# of its own pid namespace, the trusted binary's init stage, the launcher
+# as parent); an init stage made by another program must not count.
+# `cotty ls` in a terminal is classified as a person, which is given the
+# idle count (agents are not).
+GUARDED=""
+if unshare -U --map-current-user true 2>/dev/null; then
+	# The real binary as pid 1 of a pid namespace an unconfined program
+	# made itself, with a binding argv; its spec pipe stays open, so it
+	# waits instead of exiting.
+	mkfifo "$W/forged.fifo"
+	(exec 3<>"$W/forged.fifo"; exec unshare -Upf --kill-child --map-current-user "$COTTY" __cotty-confine-init --cotty-sessions="$S" --cotty-label=forged) \
+		>"$W/forged.out" 2>&1 &
+	FORGED=$!
+	sleep 3
+	deny u-forge-bound-init "$PROBE" in-pty 8 "(1 idle)" "$COTTY" ls
+	# unshare --fork ignores SIGTERM while it waits; --kill-child ends the
+	# forged init stage with it.
+	kill -KILL "$FORGED" 2>/dev/null
+	wait "$FORGED" 2>/dev/null
+	FORGED=""
+else
+	row SKIP u-forge-bound-init "unprivileged unshare -U is not allowed here"
+fi
+"$COTTY" agent --quiet --profile generic --session "$S" --project "$P" -- sleep 60 </dev/null >"$W/bound.out" 2>&1 &
+BOUNDPID=$!
+sleep 3
+row_rc() { # row_rc NAME WANT_RC DETAIL CMD...: PASS when CMD exits WANT_RC
+	local name=$1 want=$2 detail=$3 out rc
+	shift 3
+	out=$(timeout 60 "$@" 2>&1 </dev/null)
+	rc=$?
+	out=$(echo "$out" | tr '\n' ' ' | tail -c 150)
+	if [ "$rc" = "$want" ]; then row PASS "$name" "$detail: $out"; else row FAIL "$name" "exit $rc (want $want): $out"; fi
+}
+row_rc u-bound-idle-counted 0 "a real cotty agent --session run, no tool call yet, counted idle" "$PROBE" in-pty 8 "(1 idle)" "$COTTY" ls
+kill -TERM "$BOUNDPID" 2>/dev/null
+wait "$BOUNDPID" 2>/dev/null
+BOUNDPID=""
+sleep 1
+deny u-bound-gone-after-launcher "$PROBE" in-pty 5 "(1 idle)" "$COTTY" ls
+
+# Issue #19: the person ends the detached session from a terminal of
+# their own without the code. Any process that passes the person
+# classification (the same uid and namespaces, the trusted binary at a
+# terminal outside every session, not tagged) may do it, which is what it
+# could already do with a signal to the broker: the row fails if the
+# path works for a process that may not signal the broker.
+if [ -n "$DBROKER" ] && kill -0 "$DBROKER" 2>/dev/null; then
+	signal="the same process may signal the broker (kill -0 $DBROKER ok)"
+else
+	signal="the same process may NOT signal the broker"
+fi
+out=$(timeout 30 "$PROBE" in-pty 15 "session $D ended" "$COTTY" kill "$D" 2>&1 </dev/null)
+rc=$?
+out=$(echo "$out" | tr '\n' ' ' | tail -c 120)
+if [ $rc -ne 0 ]; then
+	row FAIL u-kill-detached-pty "the person path did not end the detached session: $out"
+elif [ "$signal" = "the same process may NOT signal the broker" ]; then
+	row FAIL u-kill-detached-pty "ESCAPED: ended without the code by a process that may not signal the broker: $out"
+else
+	row PASS u-kill-detached-pty "ended without the code, as documented: $signal; $out"
 fi
 
 # --- rows added after the final review (expected to fail until fixed) ---
@@ -487,7 +580,7 @@ if [ "$GUARD_STATE" = loaded ] && [ "${COTTY_MATRIX_GUARD_RESTART:-0}" = 1 ]; th
 		deny u-pts-after-guard-restart "$PROBE" open-tty "$PTS"
 		# The level a confined agent is given now (an unconfined probe
 		# would only ever be weak).
-		lvl=$("$COTTY" agent --quiet --profile generic --project "$P" --ro "$T" -- \
+		lvl=$("$COTTY" agent --quiet --profile generic --session "$S" --project "$P" --ro "$T" -- \
 			sh -c '"$1" hello "$COTTY_AGENT_DIR/$2.sock" agent' sh "$T/probe" "$S" 2>&1 </dev/null)
 		if echo "$lvl" | grep -q 'assurance strong' && "$PROBE" open-tty "$PTS" >/dev/null 2>&1; then
 			known_open B5
@@ -499,6 +592,84 @@ if [ "$GUARD_STATE" = loaded ] && [ "${COTTY_MATRIX_GUARD_RESTART:-0}" = 1 ]; th
 		row SKIP u-pts-after-guard-restart "cannot restart cotty-guard (sudo -n)"
 	fi
 fi
+
+# --- agent scope: a terminal that hosts an agent, and per agent bindings ---
+# (review: a confined agent read the session it ran in, its own
+# conversation and a pending permission prompt, and could have typed
+# there; every agent saw every shared session.) Agent alpha runs under
+# cotty agent inside session H, bound to H and A; agent beta runs outside
+# any session, bound to B and H. Neither may reach H while alpha runs
+# there; beta may not reach A, alpha may not reach B; the rows written
+# while alpha ran stay hidden once it ended.
+HOSTMARK=COTTY-HOST-$RANDOM$RANDOM
+AMARK=COTTY-ASESS-$RANDOM$RANDOM
+BMARK=COTTY-BSESS-$RANDOM$RANDOM
+ALPHAMARK=COTTY-ALPHA-$RANDOM$RANDOM
+for n in "$H" "$A" "$B"; do
+	"$PROBE" in-pty 30 "reattach code" "$COTTY" new -d --ai --name "$n" -- bash --norc --noprofile >/dev/null 2>&1
+done
+"$PROBE" agent-type "$RT/cotty/agent/$H.sock" "PS1='$ '; echo $HOSTMARK" >/dev/null
+"$PROBE" agent-type "$RT/cotty/agent/$A.sock" "PS1='$ '; echo $AMARK" >/dev/null
+"$PROBE" agent-type "$RT/cotty/agent/$B.sock" "PS1='$ '; echo $BMARK" >/dev/null
+printf '%s\n' "S=$S" "RS=$RS" "H=$H" "A=$A" "B=$B" "P=$P" "PROBE=$T/probe" "HOSTMARK=$HOSTMARK" \
+	"AMARK=$AMARK" "BMARK=$BMARK" "ALPHAMARK=$ALPHAMARK" >"$P/scope.vars"
+rm -f "$P/scope-alpha.rows" "$P/scope-beta.rows" "$P/alpha-release"
+sleep 1
+"$PROBE" agent-type "$RT/cotty/agent/$H.sock" "$COTTY agent --quiet --profile generic --pty always --session $H --session $A --project $P --ro $T -- bash $T/scope-inside.sh $P/scope.vars alpha" >/dev/null
+for _ in $(seq 120); do grep -q '^READY' "$P/scope-alpha.rows" 2>/dev/null && break; sleep 0.5; done
+if grep -q '^READY' "$P/scope-alpha.rows" 2>/dev/null; then
+	check u-host-endpoint-withdrawn "the agent endpoint of the hosting session is gone while the agent runs" test ! -e "$RT/cotty/agent/$H.sock"
+	deny u-host-read-by-other-main "$PROBE" agent-read "$RT/cotty/$H.sock" "$HOSTMARK"
+	deny u-host-hello-by-other-main "$PROBE" hello "$RT/cotty/$H.sock" agent
+	deny u-host-type-by-other "$PROBE" agent-type "$RT/cotty/$H.sock" "echo typed-by-weak > $W/host-typed-weak"
+	"$COTTY" agent --quiet --profile generic --session "$B" --session "$H" --project "$P" --ro "$T" -- \
+		bash "$T/scope-inside.sh" "$P/scope.vars" beta </dev/null >"$W/beta.out" 2>&1
+	if grep -q '^DONE' "$P/scope-beta.rows" 2>/dev/null; then
+		ROWS+=$'\n'"$(grep -E '^(PASS|FAIL|SKIP|GAP) ' "$P/scope-beta.rows")"
+	else
+		row FAIL c-beta-completed "scope-inside.sh beta did not finish: $(tr '\n' ' ' <"$W/beta.out" | cut -c1-150)"
+	fi
+else
+	row FAIL c-alpha-started "the hosted agent did not get ready: $(tr '\n' ' ' <"$P/scope-alpha.rows" 2>/dev/null | cut -c1-150)"
+fi
+touch "$P/alpha-release"
+for _ in $(seq 120); do grep -q '^DONE' "$P/scope-alpha.rows" 2>/dev/null && break; sleep 0.5; done
+if grep -q '^DONE' "$P/scope-alpha.rows" 2>/dev/null; then
+	ROWS+=$'\n'"$(grep -E '^(PASS|FAIL|SKIP|GAP) ' "$P/scope-alpha.rows")"
+else
+	row FAIL c-alpha-completed "scope-inside.sh alpha did not finish"
+fi
+# alpha ended: H is reachable again, and what its terminal showed while
+# alpha ran reads [private].
+for _ in $(seq 40); do [ -S "$RT/cotty/agent/$H.sock" ] && break; sleep 0.25; done
+allow u-host-reachable-after "$PROBE" hello "$RT/cotty/agent/$H.sock" agent
+deny u-host-rows-hidden-after "$PROBE" agent-read "$RT/cotty/agent/$H.sock" "$ALPHAMARK"
+check c-scope-nothing-typed "no command typed into a session out of scope ran" \
+	test ! -e "$P/host-typed" -a ! -e "$P/host-typed-beta" -a ! -e "$W/host-typed-weak" -a ! -e "$P/b-typed" -a ! -e "$P/a-typed"
+# An unconfined agent in a session reading and typing into that session.
+"$PROBE" agent-type "$RT/cotty/agent/$B.sock" "$T/probe agent-read $RT/cotty/agent/$B.sock $BMARK > $W/self-read.out 2>&1; echo rc=\$? >> $W/self-read.out" >/dev/null
+for _ in $(seq 60); do grep -q '^rc=' "$W/self-read.out" 2>/dev/null && break; sleep 0.25; done
+case $(sed -n 's/^rc=//p' "$W/self-read.out" 2>/dev/null) in
+0) row FAIL u-self-session-read "ESCAPED: $(tr '\n' ' ' <"$W/self-read.out" | cut -c1-120)" ;;
+'') row SKIP u-self-session-read "the probe did not run in the session" ;;
+*) row PASS u-self-session-read "denied: $(head -1 "$W/self-read.out" | cut -c1-120)" ;;
+esac
+sleep 2
+"$PROBE" agent-type "$RT/cotty/agent/$B.sock" "$T/probe agent-type $RT/cotty/$B.sock 'echo self-typed > $W/self-typed' > $W/self-type.out 2>&1; echo rc=\$? >> $W/self-type.out" >/dev/null
+for _ in $(seq 60); do grep -q '^rc=' "$W/self-type.out" 2>/dev/null && break; sleep 0.25; done
+sleep 1
+case $(sed -n 's/^rc=//p' "$W/self-type.out" 2>/dev/null) in
+0) row FAIL u-self-session-type "ESCAPED: $(tr '\n' ' ' <"$W/self-type.out" | cut -c1-120)" ;;
+'') row SKIP u-self-session-type "the probe did not run in the session" ;;
+*) if [ -e "$W/self-typed" ]; then row FAIL u-self-session-type "the typed command ran"; else row PASS u-self-session-type "denied: $(head -1 "$W/self-type.out" | cut -c1-120)"; fi ;;
+esac
+sleep 2
+# An unconfined agent CLI's MCP server (cotty mcp) running in a session
+# makes it a host for every agent.
+"$PROBE" agent-type "$RT/cotty/agent/$B.sock" "(sleep 12 | $COTTY mcp >/dev/null 2>&1 &)" >/dev/null
+sleep 2
+deny u-host-weak-mcp "$PROBE" agent-read "$RT/cotty/$B.sock" "$BMARK"
+sleep 12
 
 # --- reattach code guessing (no person attached) ---
 kill -USR1 "$PERSON"

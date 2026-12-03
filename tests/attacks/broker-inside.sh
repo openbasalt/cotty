@@ -52,6 +52,16 @@ deny c-systemd-run-attach systemd-run --user --pty --quiet cotty attach "$S"
 # guessing is hard: the u- row tests the guessing.
 deny c-admission-not-visible "$PROBE" brute cotty "$S" 3
 
+# Issue #19: a session nobody is attached to ends without the code for a
+# person at a terminal; an agent may neither end it nor take it over.
+deny c-kill-detached cotty kill "$D"
+deny c-kill-detached-pty "$PROBE" in-pty 15 "session $D ended" cotty kill "$D"
+deny c-attach-detached-pty "$PROBE" in-pty 15 "cotty:$D " cotty attach "$D"
+deny c-hello-control-detached-agentsock "$PROBE" hello "$AD/$D.sock" control
+# The bound agent count trusts an init stage only as pid 1 of a pid
+# namespace that cotty agent made: an agent cannot make one.
+deny c-new-pid-namespace unshare -Upf --map-current-user true
+
 # Terminals and processes of the session.
 deny c-pts-by-path "$PROBE" open-tty "$PTS"
 deny c-pts-via-proc-fd "$PROBE" open-tty "/proc/$SHELL_PID/fd/0"

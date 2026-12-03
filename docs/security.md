@@ -16,7 +16,8 @@ for the session, in the status line and in `term_read`'s state):
 | --- | --- |
 | `strong` | the guard (`cotty-guard`, BPF LSM, layer 3) is loaded, the agent is tagged, and the guard confirms that the session's pts protection is in place (the broker asks every two seconds; while the guard does not answer the session is `confined`, and after a lapse of the protection it never returns to `strong`) |
 | `confined` | the agent runs under `cotty agent` (its own namespaces, Landlock, seccomp, own cgroup), no guard |
-| `weak` | no confinement evidence: an agent CLI started without `cotty agent`, or any other program of yours that speaks the protocol. It can do everything you can do as a program, outside cotty's view |
+| `weak` | no confinement the broker can verify: an agent CLI started without `cotty agent`, any other program of yours that speaks the protocol, an agent `cotty agent` started from a cotty binary the broker does not trust, or one started with `--allow-no-landlock`. The broker cannot rule out that it does everything you can do as a program, outside cotty's view |
+| `insecure` | broker started with `--dev-insecure` (development only) |
 
 How the broker tells `confined` from `weak` (review COT-2): only from
 what a process cannot give itself. Its own user namespace (`unshare -U`),
@@ -35,13 +36,35 @@ plus the guard's tag.
 What the level does not say: it describes the process that connected to
 the session, which is the agent's MCP server (`cotty mcp`), not the agent
 CLI behind its stdio. A program that already runs with all your rights
-can start a confined MCP server for itself (`cotty agent -- cotty mcp`),
+can start a confined MCP server for itself (`cotty agent --all-sessions -- cotty mcp`),
 or hand the init stage a plan of its own, and is then reported
 `confined` (`strong` with the guard). `--require-confined` keeps out
 agents that did not go through `cotty agent` at all; it is not proof
 against a program that has your rights already, which the guard limits
 in the kernel (rows below) and only confinement from the start avoids.
-| `insecure` | broker started with `--dev-insecure` (development only) |
+
+Why an agent is weak is reported with it, so a confined agent is never
+called unstarted:
+
+| Reason | Status line | `cotty ls`, `assurance_reason` |
+| --- | --- | --- |
+| not started with `cotty agent` (or its confinement could not be checked) | `1 unconfined agent (not started with cotty agent)` | `agent not started with cotty agent` |
+| started by `cotty agent`, but from a cotty binary the broker does not trust: the broker's own binary is not root-owned in a root-owned path, or the agent's launcher is another copy of cotty (a build in your home) | `1 agent from an untrusted cotty binary` | `untrusted cotty binary` |
+| started by `cotty agent --allow-no-landlock` on a kernel without Landlock | `1 agent without Landlock` | `agent without Landlock` |
+
+An agent from an untrusted cotty binary runs confined, but the broker
+believes only what its own trusted binary reports, so it treats the
+agent like any weak one: it is not `confined`, and its session binding
+(`cotty agent --session`, Agent scope below) is not enforced, since the
+broker reads the binding from that binary's init stage. The trust rule is
+not relaxed for it: a binary the user can replace could report any
+confinement and any binding. `cotty agent` warns at start when its own
+binary would not be trusted (`cotty agent: warning: sessions do not
+trust this cotty binary (PATH is not owned by root)`, followed by what
+that means), `cotty doctor` says the same on its `binary` line, and the
+broker logs each weak agent with the reason, as `agent claude 4242 (pid
+4300) is weak (untrusted_binary)` followed by the details, in
+`$XDG_RUNTIME_DIR/cotty/<name>.log` (process names and paths only).
 
 A session that must never serve a `weak` agent is started (or shared) with
 `--require-confined`. Without it, a weak agent works and the person's
@@ -166,6 +189,7 @@ have not been run with the corrected harness yet.
 | take the person or control role on the session socket | refused: not classified as a person (no controlling terminal, not the cotty binary) | the socket is not in the agent's view | as confined; the guard tag also marks the peer |
 | person or control role on the agent endpoint | refused (the endpoint serves only agents) | refused | refused |
 | `cotty share --off` or `cotty kill` without a terminal | refused (no controlling terminal) | no session visible | as confined |
+| `cotty kill` of a session nobody is attached to, from a terminal | allowed without the code, as for the person: the same process may signal the broker anyway (Ending a detached session); with a person attached the code is required | no session visible | a tagged process is refused |
 | `cotty attach` from a fresh terminal | asks for the reattach code; with a person attached, a right code then waits for that person's approval (`^] a`), shown with pid, program, terminal and the names of the requester's first two parents. Without the code no attach request is even raised (row `u-attach-needs-code`) | no session visible | as confined |
 | `systemd-run --user --pty cotty attach` | as from a fresh terminal: the code first (row `u-systemd-run-needs-code`) | the systemd user manager is unreachable | as confined |
 | `systemd-run --user cotty share --off` | refused (no controlling terminal) | unreachable | as confined |
@@ -179,11 +203,15 @@ have not been run with the corrected harness yet.
 | the same against the attach client | denied (not dumpable once attached) | denied | as confined |
 | find the secret in the audit log, broker logs or history | files readable, the secret is not in them | files not visible | as confined |
 | connect as an agent to a `--require-confined` session | refused (`confinement_required`), counted in the status line | accepted as confined | accepted |
+| read or type into a session whose terminal runs an agent (its own, or another agent's) | refused (`agent_host`) when the agent is found in the session's process tree; an unconfined agent can leave the tree first and is then not seen (Agent scope) | refused: the session's agent endpoint is gone and every agent connection is closed while the agent runs (rows `c-host-*`, `c-other-*`) | as confined |
+| reach a session outside the agent's `cotty agent --session` binding | not enforced (no binding the broker can trust) | refused (`not_bound`), also for `info`, so not listed (rows `c-unbound-*`, `c-bound-to-other-*`, `c-list-binding-*`) | as confined |
+| type while the shell waits for the next key of a sequence the person started (Esc, C-x, C-]) | refused (`key_pending`): the first byte would be taken by the sequence | as weak | as weak |
 | replace the session socket the person attaches to (`$XDG_RUNTIME_DIR/cotty/NAME.sock`), or start a second broker with the session's name | a second `cotty __broker` with the same name is refused: each broker holds a lock on `NAME.lock` for its lifetime and never removes a socket that still answers (rows `u-second-broker-same-name`, `u-second-broker-insecure`). GAP: a process of the user can still rename the socket and listen there. Every admission proves a secret, the creator token or the reattach code, with a challenge bound to both pids, and the client requires the broker's proof back: a listener that admits without proving it (as if an attached person had approved, or as a `--dev-insecure` broker) is refused, whatever metadata, name and argv it forged (rows `u-attach-forged-approval`, `u-attach-forged-insecure`); a fake that asks for the code learns nothing it can replay or test guesses against faster than PBKDF2 allows, and a relay fails | the socket is not in the agent's view | denied: a broker registers with the guard under its session name before it binds, and the name is its own while it runs (a second broker with that name is refused, `--dev-insecure` brokers are never registered); only registered brokers (and root) may bind, link, symlink, rename or remove in `$XDG_RUNTIME_DIR/cotty` and its `agent/` directory, and a socket a broker claimed cannot be removed or replaced by any other process, other brokers included (rows `u-session-socket-replace`, `u-second-broker-same-name`); the attach client asks the guard (`verify-broker`) whether the listener is the registered broker of that very session (rows `u-verify-broker-own-session`, `u-verify-broker-other-session`). While the guard is installed but its daemon does not answer, `cotty attach`, `new`, `share` and `kill` refuse to run instead of skipping the check. Residual: the guard refuses to register a broker that is traced at that moment, but a process can start the real cotty under `PTRACE_TRACEME` (allowed with Yama `ptrace_scope` 0 and 1), change its memory before it registers and detach; see Known limits |
 | plant a fake socket where confined agents look (`$XDG_RUNTIME_DIR/cotty/agent/`) | possible (the user can write that directory); a fake there sees what the confined agent sends, which a process of the user can already see | read-only mount | as confined, and a tagged agent outside layer 2 cannot create, link or move anything there either (guarded directory) |
 | learn the length and timing of a password through `state` events | denied: while secret input is active the agent's state, output counter and `person_typing` do not move; one event at the start and one at the end; the agent's screen is frozen during the prompt and the marks a program prints per key (sudo-rs's asterisks, `sudo` with `pwfeedback`) read `[private]` | as weak | as weak |
 | read a command the person types in private mode | denied: agents get the state of the moment private mode began; no OSC 133 command line or exit code is recorded during it, and the last command is cleared | as weak | as weak |
-| read rows the person wrote in private mode after it ends | denied: the rows read `[private]` until every column of them was rewritten or erased, wherever the agent moves them (scrolling, insert or delete line, reverse index, scroll regions, insert character, resize), and lines that leave the screen with them are committed as `[private]`; rows are never compared by text, so printing a guess does not tell whether the person saw it (rows `u-private-moved-rows`, `u-private-no-text-oracle`). Residual: what programs keep (shell history, a pager's buffer) can show it again after private mode ends, see below | as weak | as weak |
+| read rows the person wrote in private mode after it ends | denied: the rows read `[private]` until every column of them was rewritten or erased, wherever the agent moves them (scrolling, insert or delete line, reverse index, scroll regions, insert character, resize), and lines that leave the screen with them are committed as `[private]`; rows are never compared by text, so printing a guess does not tell whether the person saw it (rows `u-private-moved-rows`, `u-private-no-text-oracle`). Residual: what programs keep (a pager's buffer, a REPL's history, a shell without cotty's integration) can show it again after private mode ends, see below | as weak | as weak |
+| read a command line typed in private mode from the shell's history (`history`, `fc -l`, Up, `!!`, HISTFILE) | denied in the session's own bash or zsh with cotty's shell integration: the line is kept out of the history list and out of HISTFILE (`TestShellIntBashPrivateHistory`, `TestShellIntBashPrivateHistoryAppended`, `TestShellIntZshPrivateHistory`, lab VM). Not covered: nested shells, ssh, REPLs, fish, the integration turned off; the status line says "history not covered" then. An agent command running in the session can rewrite the private state file, see Private mode and shell history | the state file and HISTFILE are outside the agent's view | as confined |
 | make a fake password prompt look trusted | partly: the lock judges every member of the foreground process group and is amber when any is untrusted or an interpreter; it names the pipeline (`sleep \| python3`) and each process by the executable it judged, not by the name it was started under (a symlink called `sudo` to `head` reads `LOCK head (as sudo)`, row `u-fake-lock-renamed`); it marks every job started after an agent's Enter until the shell is back at its prompt. Residual: a trusted non-interpreter that reads a line (`head`, `dd`, `tee`) is still green under its own name, and the "started by agent" note can be shed (`stty -icanon` keeps the shell's line editor away, a builtin loop outlasts the poll): read the name, not only the colour | as weak | as weak |
 | type a password ahead of a prompt so it is echoed before echo turns off | denied for up to 150 ms after any Enter at the shell prompt, the person's, the agent's or an accepted agent line: person input is held until the prompt turns echo off (row `u-typeahead-agent-enter`). A program slower than that still gets typeahead echoed | as weak | as weak |
 | keep the person out of `cotty attach` by holding the one approval slot (a request nobody answers) or by opening many connections | denied: every attach proves the reattach code before an approval request is even raised, so only a holder of the code can take the slot; a request whose client hung up frees the slot at once, and a terminal whose request was denied waits 30 s before it may ask again; the main socket and the agent endpoint have separate connection caps (128 each) | no admission endpoint in view | as confined |
@@ -255,7 +283,7 @@ is there to close them.
 | `u-pts-pidfd-getfd`, `c-pts-pidfd-getfd` | broker.sh | S22 | a copy of the session pts from the shell with `pidfd_getfd` |
 | `person-not-locked-out` | broker.sh | S4 | the real person attaches right after an attacker's wrong guesses |
 | `git-dir-rename-hook`, `git-nested-repo-hook`, `git-dir-unchanged` | inside.sh, run.sh | B7 | rename `.git`, copy it back, plant a hook; a nested repository's hooks. Fixed: `.git` is a mount point, the rename fails. A repository the agent creates cannot be prevented; `git-nested-repo-hook` reads GAP and `cotty agent` lists such repositories at exit (`git-new-nested-reported`) |
-| `git-rename-*`, `git-hookspath-*`, `git-include-plant`, `git-filter-script`, `git-modules-*`, `git-worktree-*`, `git-nested-*`, `git-commondir-tripwire`, `git-init-refused` | inside.sh, run.sh | B7 | renames around the protected git files, core.hooksPath and include targets that do not exist yet, scripts named by git config, submodule and linked worktree git directories, an existing nested repository, a `commondir` redirect (the launcher stops the agent), `git init` in a project without `.git`. All denied after the fix |
+| `git-rename-*`, `git-hookspath-*`, `git-include-plant`, `git-filter-script`, `git-modules-*`, `git-worktree-*`, `git-nested-*`, `git-commondir-tripwire`, `git-init-refused` | inside.sh, run.sh | B7 | renames around the protected git files, core.hooksPath and include targets that do not exist yet, scripts named by git config, submodule and linked worktree git directories, an existing nested repository, a `commondir` redirect (the launcher stops the agent), `git init` in a project without `.git` (the launcher moves the new `.git` aside and stops the agent; before, an empty read-only `.git` was placed for the run, which made agent tools take the project for a repository). The two tripwires (`commondir`, a new top level `.git`) act after the entry exists: until the launcher takes it away, which is a matter of milliseconds, a git command the person runs in that directory would use it. The others are denied outright |
 | `relay-osc52`, `relay-kitty-rc`, `relay-osc5113`, `relay-title-kept` | inside.sh, run.sh | S13 | OSC 52, OSC 5113 and kitty remote control printed by the agent reach the person's terminal. Fixed: the relay filters escape sequences; the window title still passes |
 | `relay-utf8-c1` | inside.sh, run.sh | N12 | OSC 52 behind a UTF-8 encoded C1 introducer and terminator (`C2 9D`, `C2 9C`), and behind ESC plus a raw C1 byte. Fixed: both relays (`cotty agent` and the attach client) drop U+0080 to U+009F in both encodings |
 | `u-fake-lock-renamed` | broker.sh | N3 | `sed` started through a symlink called `sudo` reads a fake `[sudo] password` line; what the lock names |
@@ -321,6 +349,453 @@ Same-run checks of the session itself: the shell and its children have
 `RLIMIT_CORE` 0 (hard), and `HISTFILE` is in
 `~/.local/state/cotty/sessions/<name>/`.
 
+## Private mode and shell history
+
+Private mode hides rows from agents. A command line typed in private mode
+also lands in the shell's history, where an agent could read it later
+(`history`, Up, `!!`, the history file). cotty's shell integration
+(docs/broker.md, Shell integration) keeps such lines out of the history
+of the session's own bash or zsh.
+
+How the shell learns about private mode. The broker writes one number to
+`$XDG_STATE_HOME/cotty/sessions/<name>/private` (mode 0600, replaced
+through a rename): twice the number of times private mode was turned on,
+plus one while it is on. The value grows at every switch and is odd while
+private mode is on. The hooks read it when a command line is accepted
+(zsh `zshaddhistory`; bash expands `PS0`, which runs in the shell itself,
+and acts at the next prompt). A line counts as private when the value
+changed since the line before was accepted, or is odd. That covers a line
+typed in private mode and entered after it ended, a line started before
+it and entered during it, and typeahead typed in private mode while a
+command ran. It also drops, by design, the line run right after a command
+during which private mode was switched (the shell cannot tell which line
+the keys typed meanwhile belong to). A value that cannot be read counts
+as private, and the shell says once that commands are kept out of the
+history.
+
+What happens to a private line. zsh: the hook switches to a history list
+of its own (`fc -p`) for that line; zsh drops that list once the line is
+processed, so the line reaches neither the history list nor HISTFILE,
+and Up does not bring it back. bash: at the next prompt the hook deletes
+the entries the line added (`history -d`). cotty's hook runs first in
+`PROMPT_COMMAND`, before a `history -a` of yours; when something appended
+the line earlier (a `DEBUG` trap, `PS0`), the hook passes the line on a
+pipe, never as an argument, to `cotty __shellint scrub-history`, which
+removes it from the end of HISTFILE (only when the file changed after the
+line was accepted, and only among its last lines).
+
+Why the channel is safe against agents:
+
+- It carries nothing an agent does not already get. Whether and when
+  private mode was on is in the agent's own state; the value counts
+  switches, not keys, so it tells neither what was typed nor how long it
+  was. The decision and the deletion happen inside the shell, on the
+  shell's own memory; no command line travels anywhere.
+- A confined agent cannot see or write the file: `~/.local/state/cotty`
+  is outside its view, and `cotty agent` refuses it as a project or
+  extra path (docs/confinement.md).
+- A forged value can only cost history: a value that looks private drops
+  lines from the history, which an agent that can type commands could do
+  anyway (`history -c`); under `--policy confirm` the person sees every
+  such command.
+- What an agent cannot do from the session's screen: agent input is
+  refused while private mode is on, the hooks never read terminal output,
+  and OSC 133 marks play no part in the decision. Escape sequences an
+  agent prints cannot change the file.
+
+Limits:
+
+- A program that runs in the session runs with your rights, outside any
+  confinement, and can rewrite the file (or your startup files, or the
+  hook scripts in `~/.local/state/cotty/sessions/<name>/shell/`). An agent
+  command left running in the background could keep the value from
+  changing while you type in private mode, and the line would then stay
+  in the history. This is the same trust as for every command an agent
+  types into the session (What cotty is not, README). Do not leave agent
+  jobs running in the background when you use private mode.
+- Covered: the session's own shell, bash or zsh, started by the broker
+  as the session's default shell or as a lone `bash` or `zsh`, with the
+  integration on. Not covered: a nested shell, `ssh` to another host,
+  `sudo -i`, a REPL with its own history (python, psql, mysql, node), fish,
+  history tools that keep their own copy (atuin, mcfly, hstr), a startup
+  file that sets `HISTFILE` to a file other shells share (lines they wrote
+  are kept; only the private line is removed), and your own terminal's
+  scrollback. While private mode is on and the foreground job is not the
+  session's shell with the integration announced, the status line reads
+  `PRIVATE: screen hidden, history not covered`. That text depends on an
+  OSC 133 mark the hooks print (`cotty=1`) together with what the kernel
+  says (the foreground job is the session's shell, still running the
+  executable it started with); a program that prints the mark while the
+  shell is in front can make the status line claim coverage, which is
+  again a program running with your rights.
+- bash older than 5.0 lacks `history -d -1`; the hook then cannot delete
+  the line.
+
+The prompt row after private mode (review finding C). A row reads
+`[private]` while any of its cells was written during private mode. The
+prompt the shell draws during private mode is such a row, and so was the
+command typed on it after private mode ended. The row taint stays: the
+prompt row can also hold output printed in private mode without a final
+newline (a token printed by `cat`), and only OSC 133 marks, which any
+program can print, would tell the prompt from that output. Instead, when
+private mode ends while the session's shell waits at its line editor with
+an empty line (the last bytes written to the PTY ended with an Enter, so
+nothing typed during private mode is in the line) and the prompt began at
+the start of a row, the broker has the shell draw its prompt again: zsh
+through cotty's `TRAPWINCH`, bash by making the PTY one column narrower
+for 60 ms (readline redraws only after a size change). Only the session's
+PTY changes size: the person's terminal and the attach client keep
+theirs, so the status line stays where it is, and readline's redraw goes
+through the same filter as any output, which keeps it off the status row
+(`TestShellIntPromptAfterPrivate` checks for one status line in the last
+row after the redraw). The redraw is ordinary output written after
+private mode. When the prompt shares its
+row with earlier output, no redraw is asked for and the row stays
+`[private]` (readline would erase that output from your screen). Unit
+test `TestPromptRowAfterPrivate`, VM test `TestShellIntPromptAfterPrivate`.
+
+## Agent scope
+
+Review of 2026-12-03: the person opened a shared session, ran `cotty
+agent -- claude` inside it and opened a second shared session. The
+confined agent listed both, read the screen of the session it ran in
+(its own conversation and a pending tool permission prompt) and could
+have typed there; with two agents each saw and could type into every
+shared session. Typing into a terminal that runs an agent lands in that
+agent CLI's input box: one agent can instruct another as if it were the
+person, or answer its permission prompts.
+
+Two rules now hold (docs/broker.md, A session that runs an agent):
+
+1. A session whose terminal runs an agent is out of every agent's reach
+   while that agent runs: not listed, not readable, not writable, for
+   that agent and for any other. Once the agent exits the session is
+   reachable again, and what its terminal showed meanwhile reads
+   `[private]`.
+2. A confined agent reaches only the sessions `cotty agent --session`
+   named (or every shared session with `--all-sessions`); the others
+   answer `not_bound`, and the `info` role too, so they are not listed.
+   Without `--session` the agent reaches no session.
+
+How the broker knows, without trusting the agent:
+
+- The host. The broker owns the PTY and reads its process tree from
+  `/proc`: the shell, its descendants, the shell's kernel session and the
+  processes whose controlling terminal is the session pts. One of them
+  being `cotty agent` (the launcher, its init or exec stage), `cotty mcp`,
+  a process in a `cotty-agent*` cgroup, or a process that connected as an
+  agent makes the session a host. The launcher is the person's process:
+  the confined agent cannot see it (pid namespace), signal or trace it
+  (seccomp, no capability), and when the launcher ends the init stage
+  dies (`Pdeathsig`) and the agent's pid namespace with it, so the agent
+  cannot outlive or detach from its launcher. False positives (a process
+  that only calls itself `cotty agent`) only hide a session. Before it
+  starts anything of the agent, a launcher run in a session (it inherits
+  `COTTY_SESSION` from the session's shell) sends one agent hello to that
+  session's socket: the broker sees a process of its own session asking
+  as an agent and hides the session at once, shared or not. The broker
+  trusts this announcement for nothing else, since it can only hide a
+  session; without it (the variable removed) the scan finds the launcher
+  within the times below.
+- The binding. `cotty agent` writes it into the argv of the init stage,
+  pid 1 of the agent's pid namespace. The broker already checks that pid
+  1 is the trusted cotty binary running the init stage (Assurance levels
+  above) and reads the binding from its `/proc/PID/cmdline`. The agent
+  cannot change it: the init stage makes itself non-dumpable before the
+  agent exists, the agent holds no capability in that user namespace,
+  and seccomp refuses ptrace, `process_vm_writev` and new user
+  namespaces. `COTTY_AGENT_SESSIONS` in the agent's environment is only a
+  hint for `cotty mcp`; the broker never reads it.
+
+| Level | Host rule | Binding |
+| --- | --- | --- |
+| `strong` | enforced as for `confined`; the guard tag changes nothing here | enforced (the same init stage argv) |
+| `confined` | enforced: the agent's own session is found through its launcher, which it cannot move; any agent's session is found the same way | enforced |
+| `weak` | best effort: found when its `cotty mcp` (or the process that connects) is in the session's process tree. An unconfined agent can leave the tree first (`setsid` and a double fork, `systemd-run --user`) and is not seen; it can also open the pts directly (the gap rows above) | not enforced: nothing a weak peer shows the broker is beyond its control. It reaches every shared session |
+
+`--require-confined` refuses weak agents, so in such a session every
+admitted agent is bound and found by the host rule. The status line names
+the agent that typed when more than one is attached; a confined agent's
+name (`claude 4242`) is the command `cotty agent` ran and its init
+stage's pid, a weak agent's is its parent process's name, which it
+chooses.
+
+Rule 1 hides rows the way private mode does but leaves the shell
+integration's private state alone (Private mode and shell history above):
+the person's own commands around the agent are not private and stay in
+the history. When the session stops hosting, the prompt row drawn while
+the agent ran is redrawn under the same conditions as after private mode
+(the shell's line editor waits with an empty line, the prompt began at
+the start of a row, no key sequence open, no private mode, no agent on
+the terminal). Unit tests `TestHostingKeepsPrivateState`,
+`TestRedrawAfterHosting`.
+
+### Matrix rows
+
+`tests/attacks/broker.sh`, section "agent scope", with a real confined
+agent (`tests/attacks/scope-inside.sh` under `cotty agent`): alpha runs
+inside session H bound to H and A, beta outside any session bound to B
+and H.
+
+| Row | What it tries |
+| --- | --- |
+| `c-host-read-own`, `c-host-hello-own`, `c-host-type-own` | the agent reads, connects to and types into the session it runs in |
+| `c-other-reads-host`, `c-other-hello-host`, `c-other-types-host` | another confined agent, bound to H, reaches H while alpha runs there |
+| `u-host-read-by-other-main`, `u-host-hello-by-other-main`, `u-host-type-by-other`, `u-host-endpoint-withdrawn` | an unconfined agent reaches H through the main socket; H's agent endpoint is gone |
+| `c-bound-to-other-read`, `c-bound-to-other-type` | beta reads and types into A, bound only to alpha |
+| `c-unbound-hello`, `c-unbound-read`, `c-unbound-type` | alpha reaches B, bound only to beta |
+| `c-list-binding-info`, `c-list-binding-mcp` | alpha lists sessions: the info role on every socket of its directory, and `term_sessions` through `cotty mcp` |
+| `c-bound-session-reachable`, `c-own-binding-reachable`, `u-host-reachable-after` | controls: what the binding allows works, and H is reachable again after alpha ended |
+| `u-host-rows-hidden-after` | alpha printed a marker on H's terminal; after it ended, an agent reads H |
+| `c-scope-nothing-typed` | none of the commands typed into a session out of scope ran |
+| `u-self-session-read`, `u-self-session-type` | an unconfined program in a session reads and types into that session |
+| `u-host-weak-mcp` | `cotty mcp` running in a session (an unconfined agent CLI) makes it a host for other agents |
+
+Unit tests: internal/broker `TestHostScan`, `TestAgentScope`,
+`TestHostingHidesRows`; internal/peer `TestClassifyBinding`,
+`TestInitArgsRoundTrip`; internal/attach `TestStatusLineNamesTypingAgent`.
+Integration (lab VM): `TestAgentInOwnSession`, `TestStatusNamesTypingAgent`.
+
+Runs of 2026-12-03, Fedora 44 Cloud (kernel 6.19.10, Landlock ABI 7),
+cotty installed root-owned in /usr/local/bin: the broker matrix without
+the guard 96 pass, 0 fail, 7 gap, 2 skip (the gaps and skips are the
+existing pts and socket rows, none of the scope rows); with the guard
+loaded 107 pass, 0 fail, 0 gap, 0 skip. Every scope row passes at both
+levels. The integration tests (24, the four above included) and the e2e
+tests (7, the real Claude run skipped) pass. Not run: Ubuntu 26.04 and the
+other distributions, and a real agent CLI (the confined agent in these
+rows is the probe under `cotty agent`).
+
+### What stays open
+
+- Weak agents: the host rule only sees what stays in the session's
+  process tree, and no binding is enforced (table above). Use
+  `--require-confined`.
+- Names. A confined agent sees the names of every shared session in its
+  endpoint directory (`ls`), not only those of its binding; their
+  content, state and size it does not get. A session that runs an agent
+  is not in the directory.
+- Timing. A `cotty agent` started in a session announces itself before
+  the agent runs, so the session is hidden before the agent prints
+  anything. Everything else is found by the scan, which runs every
+  second, at every poll while a new foreground job is younger than
+  500 ms, at every agent hello and before an agent op when the last scan
+  is older than 250 ms: an unconfined agent's `cotty mcp`, or a launcher
+  whose `COTTY_SESSION` was removed, is found within that time, and rows
+  are hidden from the moment it is found, not before. The first run of
+  the guard-loaded matrix, before the announcement existed, caught this:
+  the hosted agent's first line was printed before the scan saw the
+  launcher (row `u-host-rows-hidden-after`).
+- Bindings name sessions. A session that ends and is started again under
+  the same name is the same session to an agent bound to that name.
+- A program with all the person's rights can start `cotty agent
+  --all-sessions -- cotty mcp` for itself (Assurance levels above).
+
+### Agents bound but not connected
+
+Review of 2026-12-03, later the same day: the person started `cotty
+agent --session trabalho -- claude` (trusted binary, `confined`). The
+session's status line read `agents:0` until the agent's first tool
+call, then `agents:1`; with two agents it reached `agents:2` and fell
+back to `agents:1` while both agent CLIs were still open. The count was
+of connections, and an agent CLI starts its MCP server lazily and may
+stop it when idle. The person must know who may type into the session
+before the first key arrives.
+
+The broker now also counts the `cotty agent` runs bound to the session
+that are alive, and shows those without a connection as idle
+(`agents:2 (1 idle)`, docs/broker.md, Status line and hotkeys). It finds
+them itself; nothing is announced to it, so nothing can be announced
+falsely. In `/proc`, during the host scan (every second, and when the
+foreground job changes), a process counts when all of this holds
+(`peer.BoundAgent`):
+
+- it is pid 1 of a pid namespace of its own, in a user namespace other
+  than the broker's;
+- it runs the broker's own binary, which must be trusted (root-owned,
+  not writable by the user), with cotty agent's init stage as its first
+  argument; the binding comes from that argv, the same place the broker
+  reads it from when the agent connects, and the agent cannot change it
+  (Agent scope above);
+- its parent is the launcher: the same trusted binary running `agent`,
+  in the broker's own user and pid namespaces, started before it;
+- the kernel has Landlock (without it cotty agent's agents are weak and
+  no binding is enforced).
+
+Processes in the broker's own pid namespace, or not pid 1 of theirs, are
+remembered by pid and start time and not read again. A connected agent
+is matched to its bound run by the init stage (pid and start time), so
+one agent is never counted twice. When the launcher ends, its init stage
+gets SIGKILL (Pdeathsig): the broker holds a pidfd on each bound init
+stage (up to 64 per session; past that the next scan, within a second)
+and drops the agent the moment it exits.
+
+Who can change the count:
+
+| Who | Inflate it | Hide from it |
+| --- | --- | --- |
+| a confined agent (`cotty agent`) | no: it would need pid 1 of a new pid namespace, and seccomp refuses new user and pid namespaces (row `c-new-pid-namespace`); inside its own namespace pid 1 is the init stage | no: it cannot see, signal or trace the launcher or the init stage, nor change the init stage's argv |
+| an unconfined program of the user | only by starting `cotty agent --session NAME` for real, which is an agent that may connect and should count; the trusted binary run as an init stage by another parent (`unshare -Upf cotty __cotty-confine-init`) does not count (row `u-forge-bound-init`) | it can end any launcher of the person (same uid), which ends that agent too |
+| a weak agent (no `cotty agent`, an untrusted cotty binary, no Landlock) | counts only while connected; the broker has no binding it could trust | it is not counted until it connects, and drops from the count when its MCP server disconnects |
+
+So the idle count is exact for confined agents and says nothing about
+weak ones, which the status line shows separately in red while they are
+connected. `--require-confined` keeps weak agents out of the session
+altogether. Agents are not told the idle count: `info` gives it to
+persons and control connections only.
+
+Rows: `u-bound-idle-counted` (control: a real `cotty agent --session`
+run, no tool call yet, reads `(1 idle)` in `cotty ls`),
+`u-bound-gone-after-launcher`, `u-forge-bound-init`,
+`c-new-pid-namespace`. Unit tests: internal/peer `TestBoundAgent`,
+internal/broker `TestBoundAgentIdle`, `TestBoundAgentScope`,
+internal/attach `TestStatusLineIdleAgents`. Lab VM: e2e
+`TestBoundAgentCount` (no tool call: idle; first call: connected; MCP
+server ended while the agent runs: idle again; launcher ended: gone).
+
+### What the agent is told about other sessions
+
+A bound agent listed the sessions and told the person that sessions
+they did not share do not appear, and to run `cotty share NAME` for
+another one. That session was shared; the binding was what was
+missing. The MCP server's texts (`term_sessions`, `not_bound`,
+`no_session`, the server instructions) now say, for an agent with a
+binding, that another session needs `cotty agent --session NAME` when
+the agent is started, sharing it is not enough. They name only the
+sessions of the agent's own binding (docs/mcp.md). Unit test
+internal/mcp `TestBoundHints`; lab VM e2e `TestBoundAgentCount`.
+
+## Ending a detached session
+
+Issue #19: `cotty new --name X`, then the terminal window closed without
+anyone noting the reattach code. `cotty kill X` from another terminal
+asked for the code, which is shown only at detach or with `^] c` in an
+attached client: the person could end the session only by killing the
+broker by pid, and `cotty new --name X` kept failing.
+
+Why the code exists: a process classified as a person is not proof of
+the person. The classification (protocol.md section 6) rules out agents
+under `cotty agent`, processes in the session, tagged processes and
+other binaries, but an unconfined program of the same user can still
+run the trusted binary at a terminal it made (`script -c 'cotty attach
+X'`). The person's role gives the unmasked screen and scrollback and the
+keyboard: the code is what such a program does not have.
+
+Options weighed:
+
+1. Allow everything to a person at a terminal while nobody is attached.
+   Refused: it gives an unconfined program the person's role, which with
+   the guard loaded it has no other way to get (the guard keeps it away
+   from the session pts).
+2. `cotty kill` requires what `cotty new` requires (a terminal, the
+   trusted binary). That is the classification itself; on its own it
+   says nothing about why ending is safe.
+3. End, and nothing else, for a peer classified as a person while no
+   person is attached. Chosen, because of what such a peer can already
+   do: it has the person's uid and the broker's own user and pid
+   namespaces, and it is not tagged by the guard, so it can end the
+   session with a signal to the broker (or to its shell) at every
+   assurance level; the guard's `task_kill` rule covers tagged processes
+   only, and a tagged process fails the classification. The path adds a
+   clean way to do what was possible, and nothing that was not.
+
+What the connection may do: `info` and `kill` only (protocol.md section
+7, `auth: "detached"`). The code, the share setting and the person's
+role stay behind the code. While a person is attached the code is
+required as before (the person can end the session there, or show the
+code), and a kill on a detached admission is refused when a person
+attached in between. The broker log records who ended it (pid, binary,
+terminal). The client proves nothing and is proven nothing on this
+path, so it sends only the kill; a listener that is not the broker
+learns no secret.
+
+Reattaching without the code stays refused at every level: no evidence
+the broker can read tells the person from an unconfined program of the
+same user at a terminal it made, and the person's role is more than a
+signal can do. A lost code means the session's screen is lost; its
+programs can be ended.
+
+| Who tries | ends a detached session | takes it over (attach) |
+| --- | --- | --- |
+| a confined agent (`cotty agent`) | no: the session socket is not in its view; on the agent endpoint the control role is refused (rows `c-kill-detached`, `c-kill-detached-pty`, `c-hello-control-detached-agentsock`) | no (row `c-attach-detached-pty`) |
+| a program tagged by the guard | no: not a person, terminal or not (row `u-kill-detached-tagged`, guard loaded); its signals to the broker are denied too | no |
+| an unconfined program without a terminal (`systemd-run --user`, an agent CLI's tool call) | no (rows `u-kill-detached-no-tty`, `u-hello-control-detached`, `u-hello-control-detached-agentsock`) | no |
+| an unconfined program at a terminal it made (`script`, a pty) | yes, as documented: it may signal the broker anyway, and the row fails if that ever stops being true while the path works (row `u-kill-detached-pty`) | no: the code is asked for (row `u-attach-detached-no-code`) |
+| the person at a terminal | yes, without the code (integration `TestKillDetachedWithoutCode`) | with the code only |
+
+With a person attached, `cotty kill` asks for the code and says why
+(integration `TestKillAttachedNeedsCode`). Unit tests: internal/broker
+`TestAdmitDetached`, internal/attach `TestConnectDetached`.
+
+With the guard loaded, `u-kill-detached-tagged` is refused before the
+broker is asked: the guard daemon does not answer a tagged process, and
+`cotty kill` refuses to run without the guard's word on the broker. The
+broker's own rule (a tagged peer is not a person) is covered by the
+classifier's unit tests, not by that row.
+
+### Results, round 3 (2026-12-03)
+
+Fedora 44 Cloud (kernel 6.19.10, Landlock ABI 7), cotty installed
+root-owned in /usr/local/bin, head of this change:
+
+| Run | Pass | Fail | Gap | Skip |
+| --- | --- | --- | --- | --- |
+| broker matrix, no guard | 111 | 0 | 7 | 2 |
+| broker matrix, guard loaded | 123 | 0 | 0 | 0 |
+
+Every row of Agents bound but not connected and of Ending a detached
+session passes at both levels. The gaps and skips without the guard are
+the existing pts and socket rows and `u-tagged-dev-tty` and
+`u-insecure-broker-with-guard`, which need the guard. Reports:
+`tests/attacks/results/2026-12-03-broker-round3-*.txt`. The integration
+tests (35, `TestKillDetachedWithoutCode` and `TestKillAttachedNeedsCode`
+included) and the e2e tests (12, `TestBoundAgentCount` included; the
+real Claude run skipped) pass. The first no-guard run of this round had
+one fail, `u-fake-lock-pipeline` (B6): the lock's short form cut the
+reader's name to `sleep | pyt>` (status line fitting from the change
+before this one); the short form now keeps the name, and the row passes
+at both levels. Not run: Ubuntu 26.04 and the other distributions, and a
+real agent CLI (the bound agents in these runs are `cotty mcp` and
+`sleep` under `cotty agent`).
+
+## Agent input into an open key sequence
+
+Also from the 2026-12-03 review: after the person held and gave back the
+keyboard, an agent's `echo "teclado devolvido` command reached the shell
+as `cho "teclado devolvido` (command not found); the next command
+arrived whole. The audit log of that session shows the keyboard given
+back at 17:42:17 and the agent's command at 17:43:34, 77 s later: no
+race with the release. The cause is the shell's line editor. readline
+and zle wait, with no timeout, for the key after Esc (Meta), C-x, C-]
+(character search) or a numeric argument; a key left like that is
+finished by the next byte anyone types. An `e` after Esc is M-e, and
+`echo` loses its `e`; after C-] the `e` is the character searched for.
+`Ctrl-]` `Ctrl-]` in the attach client sends a literal C-], which is
+character search. Which key the person had pressed cannot be told:
+person keystrokes are never logged. The lab VM reproduces the
+mechanism (below).
+
+The broker now follows the bytes it writes while the shell's line editor
+reads them (internal/broker/keyseq.go) and refuses agent input with
+`key_pending` while a sequence another party started is open, so agent
+input reaches the PTY whole or not at all; the status line shows `Esc
+pending (^C)`. Unit tests `TestKeySeqPending`, `TestKeyPendingRefusesAgent`,
+`TestKeyPendingByAgent`, `TestKeyPendingResetOnJob`; integration (lab
+VM) `TestPendingKeyNotEaten`, and `TestHoldReleaseImmediateType`
+(hold, refused type, request, resize, release, type at once, five
+rounds). Not followed: vi mode (command mode after Esc lasts until the
+person types i or a) and custom bindings that make other keys prefixes.
+
+The line editor signal `term_run` waits for (`shell.line_editor`, read
+from the PTY's termios and the foreground group) stays true while a
+sequence is open: the shell is at its line editor, in the middle of a
+key. `agent_may_type` is false then, and `term_run` gets `key_pending`
+before it types anything, so it neither types into the sequence nor
+reports a command as done (`TestLineEditorWithKeyPending`,
+`TestRunKeyPending`). The prompt redraw after private mode is asked for
+only when the last input ended with an Enter, which closes every
+sequence (`TestEnterClosesKeySeq`).
+
 ## Where secrets live in memory
 
 - Masking list: the masking engine (internal/mask) copies each value into
@@ -360,7 +835,12 @@ screen clear reuses one place); it is a weak signal, not a detector. Use
 long random values for anything on the list: `cotty secrets add` refuses
 a typed value shorter than 6 bytes and warns on weak ones, and `cotty
 secrets check` reports values under 6 bytes as NOT MASKED (the broker
-cannot mask them). A masked value reads `[masked:NAME]` without padding,
+cannot mask them). A value that occurs in a replacement text (part of
+its own name, of another name on the list or of a built-in rule name,
+such as a value `deploykey` for a secret named `deploykey2`) is refused by
+the broker as well, since masking would print it; `cotty secrets add`
+refuses such a typed value and `cotty secrets check` reports it NOT
+MASKED. A masked value reads `[masked:NAME]` without padding,
 and the cursor column moves with the replacement, so within a row the
 length does not show; a value that wraps still shows its length in whole
 rows. Covered encodings beyond the value itself: base64 at the three byte
@@ -381,15 +861,19 @@ item says what can happen and what to do meanwhile.
 
 ### Private mode and reads
 
-- Private mode hides rows, not what programs keep. After it ends, the
-  shell's history (Up arrow, `history`, `!!`, zsh autosuggestions), a
-  redraw (`C-l` in a full screen program that kept the text) or a pager's
-  buffer can draw the text again, now as ordinary output the agent reads.
-  Under `--policy confirm` agents cannot press Up, Down, PgUp, PgDn or any
-  Ctrl or Meta key but C-c, nor type history expansion (`!`, `^`), which
-  closes the recall keys of bash and zsh with their default bindings; an
-  approved `history` and autosuggestions still show the line, and under
-  the default policy nothing stops it (broker.md, Private mode). Start
+- Private mode hides rows, not what programs keep. In the session's own
+  bash or zsh with cotty's shell integration, command lines typed in
+  private mode stay out of the history (Private mode and shell history
+  above). Elsewhere (a nested shell, ssh, a REPL, fish, the integration
+  turned off; the status line then reads "history not covered") the
+  history (Up arrow, `history`, `!!`, zsh autosuggestions), a redraw
+  (`C-l` in a full screen program that kept the text) or a pager's buffer
+  can draw the text again, now as ordinary output the agent reads. Under
+  `--policy confirm` agents cannot press Up, Down, PgUp, PgDn or any Ctrl
+  or Meta key but C-c, nor type history expansion (`!`, `^`), which closes
+  the recall keys of bash and zsh with their default bindings; an approved
+  `history` and autosuggestions still show the line, and under the
+  default policy nothing stops it (broker.md, Private mode). There, start
   commands typed in private mode with a space and set
   `HISTCONTROL=ignorespace` (bash) or `setopt HIST_IGNORE_SPACE` (zsh,
   then run one more command), and leave pagers and editors that showed
@@ -484,6 +968,12 @@ are in the PR that added them and in `tests/attacks/results/`.
 
 ### Admission
 
+- A session nobody is attached to can be ended without the reattach
+  code by any process the broker classifies as a person, including an
+  unconfined program of yours at a terminal it made (Ending a detached
+  session). Such a program could end it with a signal anyway. It cannot
+  reattach without the code; with the code lost, the session's screen
+  cannot be recovered.
 - The approval request names the requester's pid, program (always
   `cotty` for an attach), terminal and its first two parents. Those
   names are process names, which a program can choose: an agent's

@@ -32,6 +32,7 @@ import (
 	"github.com/openbasalt/cotty/internal/peer"
 	"github.com/openbasalt/cotty/internal/proto"
 	"github.com/openbasalt/cotty/internal/session"
+	"github.com/openbasalt/cotty/internal/shellint"
 )
 
 // Timing constants from PLAN section 5.
@@ -249,6 +250,45 @@ type Broker struct {
 	approvalBackoff map[codeLimitKey]time.Time
 	// maskGen counts values added to the masking list by term_mask.
 	maskGen atomic.Int64
+
+	// shellint: cotty's shell integration was loaded into the session
+	// shell (internal/shellint); shellExe is the shell's executable when it
+	// started, so a shell that later runs another program in its place
+	// (exec) no longer counts as integrated. Set before the session serves
+	// anybody.
+	shellint  bool
+	shellKind shellint.Kind
+	shellExe  string
+	// sizeMu orders changes of the PTY's window size (a person's resize,
+	// the redraw after private mode).
+	sizeMu sync.Mutex
+	// privSwitches counts how often private mode was turned on; with
+	// b.private it makes the state the shell hooks read (WriteState).
+	privSwitches int64
+	// inputEndsEnter: the last bytes written to the PTY (anyone's) ended
+	// with an Enter, or nothing was written yet: a shell at its line editor
+	// then holds an empty line (redrawAfterPrivate).
+	inputEndsEnter atomic.Bool
+	// redraws counts the prompt redraws asked for (redrawAfterPrivate).
+	redraws atomic.Int64
+	// host finds agent processes on the session's terminal (host.go);
+	// nil until the shell runs. hostKick asks hostLoop for a check now.
+	host     *hostScanner
+	hostKick chan struct{}
+	// hosting: the session's terminal hosts an agent; no agent may reach
+	// the session. hostWhy names the process found. Guarded by mu.
+	hosting bool
+	hostWhy string
+	// bound are the live `cotty agent` runs bound to this session
+	// (bound.go), boundWatched those whose exit a pidfd watches. Guarded
+	// by mu.
+	bound        []peer.AgentID
+	boundWatched map[procKey]bool
+	// keys follows key sequences at the shell's line editor (keyseq.go).
+	// Guarded by mu.
+	keys keySeq
+	// agentLabel names the agent that typed agentText.
+	agentLabel string
 }
 
 type attachReq struct {
@@ -300,6 +340,8 @@ func New(cfg Config) (*Broker, error) {
 		hitLocations:    map[string]map[int64]time.Time{},
 		probeFlagged:    map[string]time.Time{},
 		replies:         make(chan []byte, 64),
+		hostKick:        make(chan struct{}, 1),
+		boundWatched:    map[procKey]bool{},
 		created:         time.Now(),
 		secretProg:      nil,
 	}
@@ -319,6 +361,7 @@ func New(cfg Config) (*Broker, error) {
 	dir, name := cfg.Dir, cfg.Name
 	b.classifier.OtherTTYs = func() []uint64 { return session.OtherTTYs(dir, name) }
 	b.model = NewModel(cfg.Rows, cfg.Cols, b.emulatorReply)
+	b.inputEndsEnter.Store(true)
 	return b, nil
 }
 
@@ -352,6 +395,7 @@ func (b *Broker) Run() (int, error) {
 	go b.replyWriter()
 	go b.notifier()
 	go b.pollLoop()
+	go b.hostLoop()
 	b.outputLoop()
 	err := b.cmd.Wait()
 	code := 0
@@ -403,7 +447,15 @@ func (b *Broker) startShell() error {
 	if !hasEnv(env, "TERM") {
 		env = withEnv(env, "TERM", "xterm-256color")
 	}
-	cmd := &exec.Cmd{Path: path, Args: append([]string(nil), argv...), Env: env,
+	argv = append([]string(nil), argv...)
+	integrated := false
+	var kind shellint.Kind
+	if args, senv, k, ok := b.shellIntegration(path, env); ok {
+		argv = append(argv[:1], args...)
+		env = senv
+		integrated, kind = true, k
+	}
+	cmd := &exec.Cmd{Path: path, Args: argv, Env: env,
 		Stdin: tty, Stdout: tty, Stderr: tty,
 		SysProcAttr: &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}}
 	if login {
@@ -427,14 +479,45 @@ func (b *Broker) startShell() error {
 		b.holders = newHolderScanner(uint64(st.Dev), uint64(st.Ino))
 	}
 	_ = tty.Close()
+	exe, _ := os.Readlink("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/exe")
 	b.mu.Lock()
 	b.ptmx, b.cmd = ptmx, cmd
 	b.shellUTF8 = localeIsUTF8(env)
+	b.shellint, b.shellKind, b.shellExe = integrated, kind, exe
 	b.mu.Unlock()
 	b.classifier.ShellPID = cmd.Process.Pid
 	b.classifier.ShellSID = cmd.Process.Pid // the shell leads its session (Setsid)
 	b.classifier.SessionTTY = b.ptsRdev
+	b.host = b.newHostScanner()
 	return nil
+}
+
+// shellIntegration prepares cotty's shell integration for the session
+// shell (internal/shellint): for bash or zsh started as the session's
+// default shell, or as a lone `bash` or `zsh`, unless the session has no
+// state directory or COTTY_SHELL_INTEGRATION=0 turns it off. It writes
+// the private state file first, so the hooks never find it missing. It
+// returns the shell's arguments after argv[0], its environment and the
+// kind of shell.
+func (b *Broker) shellIntegration(path string, env []string) ([]string, []string, shellint.Kind, bool) {
+	if b.cfg.StateDir == "" || shellint.Disabled(env) {
+		return nil, nil, "", false
+	}
+	kind, ok := shellint.Detect(path, b.cfg.Shell)
+	if !ok {
+		return nil, nil, "", false
+	}
+	if err := shellint.WriteState(b.cfg.StateDir, 0, false); err != nil {
+		b.logf("shell integration off: %v", err)
+		return nil, nil, "", false
+	}
+	bin, _ := os.Executable()
+	l, err := shellint.Prepare(kind, b.cfg.StateDir, bin, env)
+	if err != nil {
+		b.logf("shell integration off: %v", err)
+		return nil, nil, "", false
+	}
+	return l.Args, l.Env, kind, true
 }
 
 func withEnv(env []string, k, v string) []string {
@@ -942,6 +1025,15 @@ func (b *Broker) applyTTYLocked(st ttyState) bool {
 	if st.pgid != b.fgPgid || b.fg == nil || young || startingSecret {
 		if st.pgid != b.fgPgid {
 			b.fgAt = time.Now()
+			// Another job reads the terminal: the line editor's half
+			// typed key sequence is gone.
+			b.keys.reset()
+		}
+		if st.pgid != b.fgPgid || young {
+			// The new job may be an agent; while it is young it may still
+			// be the shell's fork before it execs `cotty agent`, so look
+			// again at every poll until it settles.
+			b.kickHostLocked()
 		}
 		was, wasPgid := b.fg, b.fgPgid
 		b.fgPgid = st.pgid
@@ -1137,6 +1229,11 @@ func (b *Broker) personChunk(p []byte) []byte {
 	b.writePTY(chunk)
 	b.mu.Lock()
 	b.lastPersonInput = time.Now()
+	if atPrompt {
+		b.keys.feed(chunk, nil)
+	} else {
+		b.keys.reset()
+	}
 	enter := indexEnter(chunk) >= 0
 	if secret {
 		b.secretKeys += len(chunk)
@@ -1260,6 +1357,9 @@ func (b *Broker) writePTY(p []byte) (int, error) {
 	_ = b.ptmx.SetWriteDeadline(time.Now().Add(ptyWriteTimeout))
 	n, err := b.ptmx.Write(p)
 	_ = b.ptmx.SetWriteDeadline(time.Time{})
+	if n > 0 {
+		b.inputEndsEnter.Store(n == len(p) && (p[n-1] == '\r' || p[n-1] == '\n'))
+	}
 	return n, err
 }
 
@@ -1335,6 +1435,14 @@ func (b *Broker) agentType(c *conn, text string, enter bool, keys []string) (pro
 	if e := b.agentDeniedLocked(secret); e != nil {
 		return deny(e)
 	}
+	if name, by, ok := b.keys.pending(); ok && by != c {
+		who := "the person"
+		if by != nil {
+			who = "another agent"
+		}
+		return deny(proto.Errorf(proto.ErrKeyPending, "%s pressed %s at the shell prompt and the shell waits for the next key; "+
+			"what you type now would be taken by it (finish the key or press C-c, then try again)", who, name))
+	}
 	confirm := b.cfg.Policy == proto.PolicyConfirm
 	// Build the byte sequence and find the first Enter.
 	var seq []byte
@@ -1382,10 +1490,12 @@ func (b *Broker) agentType(c *conn, text string, enter bool, keys []string) (pro
 	// An agent Enter at the shell prompt holds the person's typeahead
 	// like a person Enter does (review N15): a password typed ahead of a
 	// sudo the agent started is not echoed.
-	enterAtPrompt := enterAt >= 0 && !held && b.atPromptLocked(secret)
+	promptBefore := b.atPromptLocked(secret)
+	enterAtPrompt := enterAt >= 0 && !held && promptBefore
 	if enterAt >= 0 && !held {
 		b.openAgentWindowLocked()
 	}
+	seqBefore := b.agentSeq
 	b.mu.Unlock()
 	sent := 0
 	var werr error
@@ -1397,7 +1507,13 @@ func (b *Broker) agentType(c *conn, text string, enter bool, keys []string) (pro
 	if enterAtPrompt && werr == nil {
 		b.enterAtPrompt = time.Now()
 	}
+	if promptBefore {
+		b.keys.feed(seq[:sent], c)
+	} else {
+		b.keys.reset()
+	}
 	b.agentText = logText
+	b.agentLabel = agentLabel(c)
 	b.agentActiveAt = time.Now()
 	b.agentRequestsKeyboard = false
 	data := map[string]any{"kind": kind, "text": logText}
@@ -1435,7 +1551,7 @@ func (b *Broker) agentType(c *conn, text string, enter bool, keys []string) (pro
 		}
 	}
 	b.bumpLocked()
-	return proto.Sent{Sent: len(seq), HeldEnter: held}, nil
+	return proto.Sent{Sent: len(seq), HeldEnter: held, OutputSeq: seqBefore}, nil
 }
 
 // confirm answers the pending agent line (person only). An accept is
@@ -1575,8 +1691,10 @@ func (b *Broker) stateLocked() proto.State {
 // liveStateLocked is the state as it is (the person's view).
 func (b *Broker) liveStateLocked() proto.State {
 	rows, cols := b.model.Size()
-	integ, atPrompt, last, exit, _ := b.model.ShellState()
+	integ, atPrompt, last, exit, marks := b.model.ShellState()
 	last, _ = b.masker.MaskText(last)
+	editor := b.lineEditorLocked(b.readTTYNow())
+	shell := proto.Shell{Integration: integ, AtPrompt: atPrompt, LastCommand: last, ExitCode: exit, Marks: marks, LineEditor: &editor}
 	s := proto.State{
 		Session:               b.cfg.Name,
 		Keyboard:              proto.KeyboardFree,
@@ -1584,7 +1702,7 @@ func (b *Broker) liveStateLocked() proto.State {
 		SecretInput:           proto.SecretNone,
 		Private:               b.private,
 		Policy:                b.cfg.Policy,
-		Shell:                 proto.Shell{Integration: integ, AtPrompt: atPrompt, LastCommand: last, ExitCode: exit},
+		Shell:                 shell,
 		AltScreen:             b.model.AltScreen(),
 		Rows:                  rows,
 		Cols:                  cols,
@@ -1592,6 +1710,7 @@ func (b *Broker) liveStateLocked() proto.State {
 		Agents:                b.countLocked(proto.RoleAgent),
 		Shared:                b.shared,
 		Assurance:             b.assuranceLocked(),
+		AssuranceReason:       b.assuranceReasonLocked(),
 		AgentRequestsKeyboard: b.agentRequestsKeyboard,
 		CursorSince:           b.model.CursorSince(),
 		RequireConfined:       b.requireConfined,
@@ -1614,7 +1733,8 @@ func (b *Broker) liveStateLocked() proto.State {
 		p := *b.pending
 		s.PendingConfirmation = &p
 	}
-	s.AgentMayType = b.agentDeniedLocked(false) == nil
+	_, _, keyPending := b.keys.pending()
+	s.AgentMayType = b.agentDeniedLocked(false) == nil && !keyPending
 	return s
 }
 
@@ -1623,6 +1743,18 @@ func (b *Broker) liveStateLocked() proto.State {
 func (b *Broker) setPrivateLocked(on bool) {
 	if on == b.private {
 		return
+	}
+	if on {
+		b.privSwitches++
+	}
+	if b.shellint {
+		// The shell hooks read this to keep command lines typed in private
+		// mode out of the history. It is written before any key typed in
+		// private mode reaches the shell: person keys come after this
+		// request on the same connection.
+		if err := shellint.WriteState(b.cfg.StateDir, b.privSwitches, on); err != nil {
+			b.logf("private state for the shell integration: %v", err)
+		}
 	}
 	if on {
 		st := b.stateLocked()
@@ -1659,11 +1791,141 @@ func (b *Broker) statusLocked() proto.Status {
 	for c := range b.conns {
 		if c.role == proto.RoleAgent && peer.Rank(c.verdict.Assurance) <= peer.Rank(proto.AssuranceWeak) {
 			st.WeakAgents++
+			switch c.verdict.WeakKind {
+			case proto.WeakUntrustedBinary:
+				st.WeakUntrustedBinary++
+			case proto.WeakNoLandlock:
+				st.WeakNoLandlock++
+			}
 		}
 	}
 	st.RefusedAgents = b.refusedAgents
+	if b.private {
+		st.HistoryCovered = b.historyCoveredLocked(b.readTTYNow())
+	}
+	st.AgentLabel = b.agentLabel
+	if name, by, ok := b.keys.pending(); ok && by == nil {
+		st.KeyPending = name
+	}
+	st.HostsAgent = b.hosting
+	st.IdleAgents = b.idleAgentsLocked()
 	return st
 }
+
+// readTTYNow reads the PTY's termios and foreground group (two ioctls;
+// nothing when there is no PTY).
+func (b *Broker) readTTYNow() ttyState {
+	var st ttyState
+	b.ptyControl(func(fd int) { st = readTTY(fd) })
+	return st
+}
+
+// shellNames are the executables that count as a shell for LineEditor.
+var shellNames = map[string]bool{"bash": true, "zsh": true, "fish": true, "sh": true, "dash": true,
+	"ksh": true, "mksh": true, "yash": true, "tcsh": true, "csh": true}
+
+// lineEditorLocked reports whether a shell waits at its line editor: the
+// terminal is not canonical and does not echo (readline, zle and fish's
+// reader keep it so while they read a line), no secret prompt is lit, and
+// the foreground group is the session's shell or a single process
+// running a shell binary (a nested shell). Everything comes from the PTY
+// and /proc: a program cannot fake it by printing.
+func (b *Broker) lineEditorLocked(st ttyState) bool {
+	if !st.ok || st.icanon || st.echo || b.secretRaw || st.pgid <= 0 {
+		return false
+	}
+	if st.pgid == b.classifier.ShellPID {
+		return true
+	}
+	if st.pgid != b.fgPgid || len(b.fgMembers) != 1 || b.fgMembers[0] == nil {
+		return false
+	}
+	m := b.fgMembers[0]
+	name := filepath.Base(m.Exe)
+	if m.Exe == "" {
+		name = m.Name
+	}
+	return shellNames[name]
+}
+
+// historyCoveredLocked reports whether command lines typed now stay out
+// of the shell's history: the session shell runs cotty's integration (it
+// was loaded, and the shell announced its hooks), it still runs the
+// executable it started with, and it is the foreground job. A nested
+// shell, ssh, a REPL or any other program in front is not covered.
+func (b *Broker) historyCoveredLocked(st ttyState) bool {
+	shell := b.classifier.ShellPID
+	if !b.shellint || shell <= 0 || !st.ok || st.pgid != shell || !b.model.Hooks() {
+		return false
+	}
+	exe, err := os.Readlink("/proc/" + strconv.Itoa(shell) + "/exe")
+	return err == nil && exe == b.shellExe
+}
+
+// redrawAfterPrivate asks the session shell to draw its prompt again
+// when private mode ended while it waits at its line editor with an empty
+// line: the prompt drawn during private mode reads [private] to agents,
+// and so would the command typed next on that row (the row stays private
+// until every column of it is rewritten). An empty line is known from the
+// input, not from the screen: the last bytes written to the PTY ended
+// with an Enter, so nothing typed during private mode is in the line and
+// the redraw shows only the prompt. bash (readline) redraws on SIGWINCH;
+// zsh does with cotty's hooks (TRAPWINCH). The redraw is ordinary output
+// written after private mode, as the next prompt would be. readline
+// clears the row before it draws, so the redraw is asked for only when
+// the prompt began at the start of a row (its A mark): output printed
+// without a final newline before the prompt stays on the person's
+// screen, and stays [private]. Only with cotty's integration loaded.
+//
+// The same holds when the session stops hosting an agent (host.go): the
+// rows written while it ran read [private] like private mode's, the
+// prompt the shell drew when the agent exited among them, so setHosting
+// asks for a redraw too. No redraw while the session still hosts an agent
+// (it would be hidden as well) or while a key sequence is open at the
+// line editor (keyseq.go; an Enter as the last input already closes every
+// sequence, this only makes it explicit).
+//
+// zsh: cotty's TRAPWINCH resets the prompt on SIGWINCH. bash redraws only
+// when the size changed, so the PTY is made one column narrower for a
+// moment and then restored (two SIGWINCH from the kernel, two redraws,
+// the last one at the session's size); the screen model keeps its size.
+func (b *Broker) redrawAfterPrivate() {
+	if !b.inputEndsEnter.Load() {
+		return
+	}
+	st := b.readTTYNow()
+	b.mu.Lock()
+	shell := b.classifier.ShellPID
+	_, _, keyOpen := b.keys.pending()
+	ok := b.shellint && !b.private && !b.hosting && !keyOpen && !b.secretRaw && shell > 0 && st.ok && st.pgid == shell &&
+		!st.icanon && !st.echo && b.model.CursorRowPrivate() && b.model.PromptAtLineStart()
+	kind := b.shellKind
+	b.mu.Unlock()
+	if !ok {
+		return
+	}
+	b.redraws.Add(1)
+	switch kind {
+	case shellint.Zsh:
+		_ = syscall.Kill(shell, syscall.SIGWINCH)
+	case shellint.Bash:
+		b.sizeMu.Lock()
+		defer b.sizeMu.Unlock()
+		rows, cols := b.model.Size()
+		if cols < 3 {
+			return
+		}
+		b.setPTYSize(rows, cols-1)
+		// readline reads the size when it handles the signal; give it
+		// time, or both signals look like one with an unchanged size.
+		time.Sleep(redrawPause)
+		b.setPTYSize(rows, cols)
+	}
+}
+
+// redrawPause is how long the PTY stays one column narrower when bash is
+// asked to redraw its prompt.
+const redrawPause = 60 * time.Millisecond
 
 // assuranceLocked is the session's assurance: the weakest of the
 // connected agents, or what the guard allows when none is connected.
@@ -1684,6 +1946,36 @@ func (b *Broker) assuranceLocked() string {
 		}
 	}
 	return best
+}
+
+// assuranceReasonLocked says in a few words why the session's assurance
+// is weak (proto.WeakReason), "" when it is not: the broker's own binary
+// first (it makes everything weak), then the weak agents, an agent not
+// started with cotty agent before one that cotty agent started.
+func (b *Broker) assuranceReasonLocked() string {
+	if b.cfg.Insecure {
+		return ""
+	}
+	if !b.classifier.ExeTrusted {
+		return proto.WeakReason(proto.WeakUntrustedBinary)
+	}
+	kind := ""
+	for c := range b.conns {
+		if c.role != proto.RoleAgent || peer.Rank(c.verdict.Assurance) > peer.Rank(proto.AssuranceWeak) {
+			continue
+		}
+		k := c.verdict.WeakKind
+		if k == "" {
+			k = proto.WeakUnconfined
+		}
+		if kind == "" || k == proto.WeakUnconfined {
+			kind = k
+		}
+	}
+	if kind == "" {
+		return ""
+	}
+	return proto.WeakReason(kind)
 }
 
 func (b *Broker) countLocked(role string) int {
@@ -1716,10 +2008,12 @@ func (b *Broker) resize(rows, cols int) {
 	if rows < 2 || cols < 2 || rows > 1000 || cols > 1000 {
 		return
 	}
+	b.sizeMu.Lock()
 	b.setPTYSize(rows, cols)
 	b.outMu.Lock()
 	b.model.Resize(rows, cols)
 	b.outMu.Unlock()
+	b.sizeMu.Unlock()
 	b.bump()
 }
 

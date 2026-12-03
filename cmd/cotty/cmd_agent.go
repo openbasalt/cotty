@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/openbasalt/cotty/internal/confine"
+	"github.com/openbasalt/cotty/internal/session"
 )
 
 func init() {
@@ -26,17 +27,20 @@ func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 func runAgent(args []string) int {
 	fs := flag.NewFlagSet("cotty agent", flag.ContinueOnError)
 	var opts confine.Options
-	var ro, rw multiFlag
+	var ro, rw, sessions multiFlag
 	var inScope string
 	var list, dryRun bool
 	fs.StringVar(&opts.Profile, "profile", "", "agent profile (default: guessed from the command, else generic)")
 	fs.StringVar(&opts.Project, "project", "", "project directory the agent may read and write (default: current directory)")
 	fs.Var(&ro, "ro", "extra path visible read-only (repeatable)")
 	fs.Var(&rw, "rw", "extra path visible read-write (repeatable)")
+	fs.Var(&sessions, "session", "a cotty session the agent may use (repeatable); without it the agent reaches no session")
+	fs.BoolVar(&opts.AllSessions, "all-sessions", false, "let the agent use every shared session whose terminal does not host an agent")
 	fs.StringVar(&opts.AgentDir, "agent-dir", "", "cotty agent endpoint directory (default: $XDG_RUNTIME_DIR/cotty/agent, created when missing)")
 	fs.BoolVar(&opts.NoMCP, "no-mcp", false, "do not point the agent at cotty mcp")
 	fs.StringVar(&opts.PTY, "pty", "auto", "auto: a private pty when stdio is a terminal; always: a private pty in any case")
 	fs.BoolVar(&opts.Quiet, "quiet", false, "no banner (gaps are printed anyway)")
+	fs.BoolVar(&opts.Verbose, "verbose", false, "list the paths behind summarized notes in the banner")
 	fs.BoolVar(&opts.AllowGitInit, "allow-git-init", false, "in a project without .git, let the agent create one (its hooks and config would run with your rights when you use git there)")
 	fs.BoolVar(&opts.AllowAbstractSockets, "allow-abstract-sockets", false, "start on Landlock ABI < 6 even when X11 or D-Bus listen on abstract sockets the agent could reach")
 	fs.BoolVar(&opts.AllowNoLandlock, "allow-no-landlock", false, "start on a kernel without Landlock, where only the mount view limits the agent's files (sessions report the agent weak)")
@@ -69,6 +73,13 @@ func runAgent(args []string) int {
 	}
 	opts.Argv = fs.Args()
 	opts.ExtraRO, opts.ExtraRW = ro, rw
+	for _, n := range sessions {
+		if !session.ValidName(n) {
+			fmt.Fprintf(os.Stderr, "cotty agent: invalid session name %q\n", n)
+			return 2
+		}
+	}
+	opts.Sessions = sessions
 	if dryRun {
 		opts.DryRun = true
 		self, _ := os.Executable()

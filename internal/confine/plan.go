@@ -26,6 +26,8 @@ type Options struct {
 	NoMCP    bool
 	PTY      string // auto or always
 	Quiet    bool
+	// Verbose prints the per path detail behind summarized notes.
+	Verbose bool
 	// DryRun computes the plan without creating anything outside
 	// (placeholders, profile directories, seeds).
 	DryRun bool
@@ -46,6 +48,24 @@ type Options struct {
 	// ShowHidden leaves the profile's hidden home directories (home.hide,
 	// such as Claude Code's IDE lock files) visible.
 	ShowHidden bool
+	// Sessions are the cotty sessions the agent may use (--session); the
+	// brokers enforce it from the init stage's argv (peer.InitArgs).
+	// Empty and AllSessions false: no session.
+	Sessions []string
+	// AllSessions binds the agent to every session shared with agents
+	// whose terminal does not host an agent (--all-sessions).
+	AllSessions bool
+}
+
+// BindingHint is the value of COTTY_AGENT_SESSIONS inside the agent:
+// the bound session names separated by commas, "*" for every session, or
+// empty. It only helps `cotty mcp` pick and list sessions; the brokers
+// never trust it (they read the binding from the init stage).
+func (o Options) BindingHint() string {
+	if o.AllSessions {
+		return "*"
+	}
+	return strings.Join(o.Sessions, ",")
 }
 
 // Plan is a computed launch: the spec plus what the launcher reports.
@@ -54,6 +74,9 @@ type Plan struct {
 	Profile *Profile
 	Notes   []string // skipped entries and other remarks for the person
 	MCP     bool     // the agent was pointed at cotty mcp
+	// Details are per path notes that Notes summarize (shown with
+	// --verbose).
+	Details []string
 	// Placeholders are paths created outside before the launch so they
 	// could be bound read-only (protected files that did not exist).
 	Placeholders []string
@@ -63,9 +86,9 @@ type Plan struct {
 	// GitEntries are the .git entries of the project at launch; new ones
 	// are reported when the agent exits.
 	GitEntries []string
-	// GitInitGuard is the empty .git placed in a project without one
-	// (removed after the run when still empty and no other agent uses it).
-	GitInitGuard string
+	// GitInitWatch is the project directory when it has no .git: a .git
+	// created there while the agent runs stops the agent.
+	GitInitWatch string
 }
 
 // commonHomeRO are files every profile gets read-only: git identity and
@@ -291,6 +314,7 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 		}
 		return checkHiddenSockets(real)
 	}
+	var outside []outsideEntry
 	addHome := func(rel string, rw bool, why string) bool {
 		create := strings.HasSuffix(rel, "/")
 		rel = strings.TrimSuffix(rel, "/")
@@ -366,7 +390,8 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 		}
 		if !strings.HasPrefix(real+"/", realHome+"/") {
 			// A link out of $HOME: expose the real file at the link's place.
-			note("~/%s points outside $HOME (%s); bound at its place", rel, real)
+			// Summarized after the loop (one line for many entries).
+			outside = append(outside, outsideEntry{rel: rel, real: real})
 		}
 		binds = append(binds, Bind{Source: real, Target: src, RW: rw, Dir: fi.IsDir(), Why: why, NoFollow: why == "protect"})
 		return true
@@ -395,6 +420,10 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 	}
 	for _, r := range prof.HomeProtect {
 		addHome(r, false, "protect")
+	}
+	if sum, det := summarizeOutside(outside); sum != "" {
+		pl.Notes = append(pl.Notes, sum)
+		pl.Details = append(pl.Details, det...)
 	}
 	if homeErr != nil {
 		return nil, homeErr
@@ -534,7 +563,7 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 	if len(gg.refusals) > 0 {
 		return nil, fmt.Errorf("refusing to start: %s. Replace the link with what it points to, or start with --allow-git-links to accept it", strings.Join(gg.refusals, "; "))
 	}
-	pl.GitInitGuard = gg.initGuard
+	pl.GitInitWatch = gg.initWatch
 	binds = append(binds, gg.binds...)
 	pl.GitWatch = gg.watch
 	pl.Placeholders = append(pl.Placeholders, gg.created...)
@@ -664,6 +693,7 @@ func BuildPlan(opts Options, env []string, self string) (*Plan, error) {
 	if insideAgentDir != "" {
 		set["COTTY_AGENT_DIR"] = insideAgentDir
 	}
+	set["COTTY_AGENT_SESSIONS"] = opts.BindingHint()
 	for k, v := range prof.Env {
 		set[k] = expandHome(v, home)
 	}
@@ -1121,4 +1151,51 @@ func scrubJSON(v any) any {
 		}
 	}
 	return v
+}
+
+// outsideEntry is a home entry whose real path lies outside $HOME.
+type outsideEntry struct{ rel, real string }
+
+// summarizeOutside turns the home entries that resolve outside $HOME
+// into one note (how many, under which directory) and the per path
+// details. A single entry keeps its own note and has no details.
+func summarizeOutside(entries []outsideEntry) (string, []string) {
+	switch len(entries) {
+	case 0:
+		return "", nil
+	case 1:
+		return fmt.Sprintf("~/%s points outside $HOME (%s); bound at its place", entries[0].rel, entries[0].real), nil
+	}
+	rels := make([]string, len(entries))
+	reals := make([]string, len(entries))
+	details := make([]string, len(entries))
+	for i, e := range entries {
+		rels[i], reals[i] = e.rel, e.real
+		details[i] = fmt.Sprintf("~/%s points outside $HOME (%s); bound at its place", e.rel, e.real)
+	}
+	where := "home entries"
+	if d := commonDir(rels); d != "" && d != "." {
+		where = "entries of ~/" + d
+	}
+	into := "several directories"
+	if d := commonDir(reals); d != "/" && d != "." {
+		into = d
+	}
+	return fmt.Sprintf("%d %s point outside $HOME, into %s; bound at their place (--verbose lists them)",
+		len(entries), where, into), details
+}
+
+// commonDir returns the deepest directory that holds every path ("/" or
+// "." when they share none).
+func commonDir(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	dir := filepath.Dir(paths[0])
+	for _, p := range paths[1:] {
+		for dir != "/" && dir != "." && !strings.HasPrefix(p, dir+"/") {
+			dir = filepath.Dir(dir)
+		}
+	}
+	return dir
 }

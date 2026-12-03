@@ -147,3 +147,98 @@ func TestLaunchForgeries(t *testing.T) {
 		})
 	}
 }
+
+// TestLaunchWeakKind: the kind says why an agent is weak, so the person is
+// not told that an agent cotty agent started was not started with it.
+func TestLaunchWeakKind(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mut  func(ts []fakeTask, in *Info, c *Classifier)
+		want string
+	}{
+		"verified":         {func([]fakeTask, *Info, *Classifier) {}, ""},
+		"untrusted broker": {func(_ []fakeTask, _ *Info, c *Classifier) { c.ExeTrusted, c.ExeReason = false, "test" }, proto.WeakUntrustedBinary},
+		"init exe copy":    {func(ts []fakeTask, _ *Info, _ *Classifier) { ts[1].exe = "/home/u/bin/cotty" }, proto.WeakUntrustedBinary},
+		"no landlock":      {func(_ []fakeTask, _ *Info, c *Classifier) { c.LandlockABI = 0 }, proto.WeakNoLandlock},
+		"init unreadable":  {func(ts []fakeTask, _ *Info, _ *Classifier) { ts[1].exe = "" }, proto.WeakUnconfined},
+		"no seccomp":       {func(ts []fakeTask, _ *Info, _ *Classifier) { ts[3].secc = 0 }, proto.WeakUnconfined},
+		"unshare init": {func(ts []fakeTask, _ *Info, _ *Classifier) {
+			ts[1].exe, ts[1].argv = "/usr/bin/unshare", []string{"unshare", "-Upf", "cotty", "mcp"}
+		}, proto.WeakUnconfined},
+		// An untrusted broker does not make a plain MCP server look like
+		// a cotty agent run: what the kernel shows comes first.
+		"untrusted broker, not cotty agent": {func(_ []fakeTask, in *Info, c *Classifier) {
+			c.ExeTrusted, c.ExeReason = false, "test"
+			in.UserNS, in.PidNS = "user:[1]", "pid:[2]"
+		}, proto.WeakUnconfined},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := launchTree()
+			c := classifier()
+			c.SeccompFilter = true
+			in := peerOf(ts[3])
+			tc.mut(ts, &in, c)
+			useProc(t, ts)
+			v := c.Classify(in)
+			if v.WeakKind != tc.want {
+				t.Fatalf("kind %q, want %q (%s)", v.WeakKind, tc.want, v.AssuranceReason)
+			}
+			if (tc.want == "") != (v.Assurance != proto.AssuranceWeak) {
+				t.Errorf("assurance %s with kind %q", v.Assurance, v.WeakKind)
+			}
+			if tc.want == proto.WeakUntrustedBinary && (v.Agent.Binding.Known || !strings.Contains(v.AssuranceReason, "does not trust")) {
+				t.Errorf("untrusted binary: binding %+v, reason %q", v.Agent.Binding, v.AssuranceReason)
+			}
+		})
+	}
+}
+
+// TestBoundAgent: the init stage of a cotty agent run is found from the
+// kernel's view alone, with its binding; forgeries are not.
+func TestBoundAgent(t *testing.T) {
+	bound := func() []fakeTask {
+		ts := launchTree()
+		ts[1].argv = append([]string{"/proc/self/exe", InitStage}, InitArgs([]string{"work"}, false, "claude")...)
+		return ts
+	}
+	useProc(t, bound())
+	c := classifier()
+	id, why := c.BoundAgent(701)
+	if why != "" {
+		t.Fatalf("real init stage refused: %s", why)
+	}
+	if id.Label != "claude 701" || id.InitPID != 701 || id.InitStart != 110 || !id.Binding.Allows("work") || id.Binding.Allows("other") {
+		t.Errorf("identity: %+v", id)
+	}
+	for _, pid := range []int{700, 702, 703} {
+		if _, why := c.BoundAgent(pid); why == "" {
+			t.Errorf("pid %d taken for an init stage", pid)
+		}
+	}
+	cases := map[string]func(ts []fakeTask, c *Classifier){
+		// unshare -Upf --map-current-user cotty __cotty-confine-init by
+		// a program of the user: the parent is not cotty agent.
+		"parent not launcher": func(ts []fakeTask, _ *Classifier) {
+			ts[0].exe, ts[0].argv = "/usr/bin/unshare", []string{"unshare", "-Upf", "cotty"}
+		},
+		"parent other cotty command": func(ts []fakeTask, _ *Classifier) { ts[0].argv = []string{"cotty", "mcp"} },
+		"parent in other namespace":  func(ts []fakeTask, _ *Classifier) { ts[0].user = "user:[5]" },
+		"init not pid 1":             func(ts []fakeTask, _ *Classifier) { ts[1].nspid = "701\t2" },
+		"init in broker pidns":       func(ts []fakeTask, _ *Classifier) { ts[1].pns = "pid:[2]" },
+		"init exe copy":              func(ts []fakeTask, _ *Classifier) { ts[1].exe = "/home/u/bin/cotty" },
+		"init argv":                  func(ts []fakeTask, _ *Classifier) { ts[1].argv = []string{"cotty", "agent"} },
+		"launcher younger":           func(ts []fakeTask, _ *Classifier) { ts[0].start = 200 },
+		"untrusted binary":           func(_ []fakeTask, c *Classifier) { c.ExeTrusted = false },
+		"no landlock":                func(_ []fakeTask, c *Classifier) { c.LandlockABI = 0 },
+	}
+	for name, mod := range cases {
+		t.Run(name, func(t *testing.T) {
+			ts := bound()
+			c := classifier()
+			mod(ts, c)
+			useProc(t, ts)
+			if id, why := c.BoundAgent(701); why == "" {
+				t.Errorf("accepted: %+v", id)
+			}
+		})
+	}
+}

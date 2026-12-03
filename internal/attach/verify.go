@@ -93,10 +93,31 @@ type ConnectOptions struct {
 	// without any secret (the caller asked for it explicitly). Without it
 	// such a broker is refused.
 	Insecure bool
+	// Detached asks to end a session nobody is attached to without the
+	// reattach code (proto.AuthDetached, a control connection that may
+	// only call info and kill). The broker asks for the code instead when
+	// a person is attached; PromptCode is then used as usual. No secret is
+	// proven on such an admission, so the caller must send nothing on the
+	// connection but the kill.
+	Detached bool
 }
 
 // ErrNotBroker is wrapped by Connect when the listener fails a check.
 var ErrNotBroker = errors.New("the process listening on the session socket is not the session's broker")
+
+// ErrOtherBinary is wrapped (with ErrNotBroker) when the listener runs a
+// cotty binary of another name than this one: most often the session was
+// started by another cotty, which is the one to use with it.
+var ErrOtherBinary = errors.New("the session was started by another cotty binary")
+
+// otherBinaryError is an ErrOtherBinary failure; it is an ErrNotBroker
+// too, since nothing was verified about that listener.
+type otherBinaryError struct{ err error }
+
+func (e *otherBinaryError) Error() string { return e.err.Error() }
+func (e *otherBinaryError) Unwrap() []error {
+	return []error{e.err, ErrNotBroker}
+}
 
 // Connect dials the session socket, checks the listener and performs the
 // hello exchange, proving the creator token or the reattach code when
@@ -119,6 +140,11 @@ func Connect(o ConnectOptions) (*proto.Client, proto.HelloResult, error) {
 		return fail(err)
 	}
 	if err := listenerCheck(o, pid, uid); err != nil {
+		if errors.Is(err, ErrOtherBinary) {
+			// Said as it is, without "not the session's broker" first: the
+			// person most likely runs another copy of cotty.
+			return fail(&otherBinaryError{err})
+		}
 		return fail(fmt.Errorf("%w: %v", ErrNotBroker, err))
 	}
 	if o.Verifier != nil {
@@ -132,6 +158,8 @@ func Connect(o ConnectOptions) (*proto.Client, proto.HelloResult, error) {
 	switch {
 	case o.CreatorToken != "":
 		h.Auth = proto.AuthCreator
+	case o.Detached:
+		h.Auth = proto.AuthDetached
 	case !o.Insecure:
 		// Ask for the code challenge: the broker must prove the code back.
 		h.Auth = proto.AuthCode
@@ -211,6 +239,12 @@ func Connect(o ConnectOptions) (*proto.Client, proto.HelloResult, error) {
 func checkAdmission(o ConnectOptions, res proto.HelloResult, key, tr []byte) error {
 	if key == nil {
 		if o.Insecure && o.CreatorToken == "" && res.Admission == "insecure" {
+			return nil
+		}
+		if o.Detached && o.CreatorToken == "" && res.Admission == proto.AuthDetached {
+			// Nothing was proven either way: the caller only ends the
+			// session on this connection (a listener that is not the
+			// broker gets a kill request and nothing else).
 			return nil
 		}
 		if res.Admission == "insecure" {
@@ -299,6 +333,28 @@ func checkListener(o ConnectOptions, pid, uid int) error {
 // runs this binary's name with the __broker subcommand.
 func looksLikeBroker(pid int, st peer.Stat) error {
 	p := filepath.Join(procRoot, strconv.Itoa(pid))
+	cmd, err := os.ReadFile(filepath.Join(p, "cmdline"))
+	if err != nil {
+		return err
+	}
+	args := strings.Split(string(cmd), "\x00")
+	if len(args) < 2 || args[1] != "__broker" {
+		return fmt.Errorf("listener pid %d is not a cotty broker", pid)
+	}
+	if self, err := os.ReadFile(filepath.Join(procRoot, "self", "comm")); err == nil && strings.TrimSpace(string(self)) != st.Comm {
+		// Most often the session was started by another cotty binary than
+		// this one (an installed cotty and a copy under another name): the
+		// broker admits a person only from its own binary. cotty new
+		// starts the broker by its absolute path, so argv[0] names that
+		// binary (a name the listener chose, as is its comm: a hint, and
+		// nothing is sent to it).
+		use := "that binary"
+		if filepath.IsAbs(args[0]) {
+			use = args[0]
+		}
+		return fmt.Errorf("%w: its broker (pid %d) runs %q, this is %q. Attach, share and end a session with the cotty "+
+			"binary that started it: run the same command with %s", ErrOtherBinary, pid, st.Comm, strings.TrimSpace(string(self)), use)
+	}
 	// The files of a non-dumpable process belong to root (the /proc/PID
 	// directory itself keeps the user's uid).
 	fi, err := os.Stat(filepath.Join(p, "status"))
@@ -307,18 +363,6 @@ func looksLikeBroker(pid int, st peer.Stat) error {
 	}
 	if s, ok := fi.Sys().(*syscall.Stat_t); !ok || s.Uid != 0 {
 		return fmt.Errorf("listener pid %d is dumpable (a broker never is)", pid)
-	}
-	self, err := os.ReadFile(filepath.Join(procRoot, "self", "comm"))
-	if err == nil && strings.TrimSpace(string(self)) != st.Comm {
-		return fmt.Errorf("listener pid %d runs %q, not %q", pid, st.Comm, strings.TrimSpace(string(self)))
-	}
-	cmd, err := os.ReadFile(filepath.Join(p, "cmdline"))
-	if err != nil {
-		return err
-	}
-	args := strings.Split(string(cmd), "\x00")
-	if len(args) < 2 || args[1] != "__broker" {
-		return fmt.Errorf("listener pid %d is not a cotty broker", pid)
 	}
 	return nil
 }

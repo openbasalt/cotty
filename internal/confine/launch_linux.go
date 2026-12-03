@@ -39,6 +39,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/openbasalt/cotty/internal/guard"
+	"github.com/openbasalt/cotty/internal/peer"
 	"github.com/openbasalt/cotty/internal/session"
 )
 
@@ -117,7 +118,21 @@ func Launch(la LaunchArgs) int {
 	if _, _, err := guard.ForAgent(cg, socks, guarded); err != nil {
 		return fail("cotty-guard refused to register the agent: %v", err)
 	}
+	if !la.Opts.DryRun {
+		announceHost(env)
+	}
 	return runOutside(pl, la.Opts, cg)
+}
+
+// bindingText describes the sessions the agent may use, for the banner.
+func bindingText(opts Options) string {
+	switch {
+	case opts.AllSessions:
+		return "every shared session whose terminal does not host an agent (--all-sessions)"
+	case len(opts.Sessions) == 0:
+		return "none (the agent reaches no cotty session; start it with --session NAME)"
+	}
+	return strings.Join(opts.Sessions, ", ")
 }
 
 // probeScope checks that the user manager answers before cotty replaces
@@ -174,18 +189,25 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 	for _, g := range gaps {
 		fmt.Fprintf(os.Stderr, "cotty agent: gap: %s\n", g)
 	}
-	if pl.GitInitGuard != "" {
-		release, err := holdGitInitGuard(pl.GitInitGuard)
-		if err != nil {
-			return fail("cannot keep the project's empty .git in place: %v", err)
+	// So is a binary the brokers will not trust (peer.ExeTrust): the
+	// agent is confined, but every session reports it weak and none
+	// enforces its binding.
+	if exe, err := os.Executable(); err == nil {
+		if ok, why := peer.ExeTrust(exe, os.Getuid()); !ok {
+			warn("%s", UntrustedBinaryNote(why))
 		}
-		defer release()
 	}
 	specR, specW, err := os.Pipe()
 	if err != nil {
 		return fail("%v", err)
 	}
-	cmd := exec.Command("/proc/self/exe", StageInit)
+	// The binding travels in the init stage's argv, where the brokers read
+	// it and the agent cannot change it (peer/binding.go).
+	label := ""
+	if len(sp.Argv) > 0 {
+		label = filepath.Base(sp.Argv[0])
+	}
+	cmd := exec.Command("/proc/self/exe", append([]string{StageInit}, peer.InitArgs(opts.Sessions, opts.AllSessions, label)...)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID |
@@ -247,16 +269,25 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 			fmt.Fprintf(os.Stderr, ", mcp")
 		}
 		fmt.Fprintln(os.Stderr, ")")
+		fmt.Fprintf(os.Stderr, "cotty agent: sessions: %s\n", bindingText(opts))
 		for _, n := range pl.Notes {
 			fmt.Fprintf(os.Stderr, "cotty agent: note: %s\n", n)
 		}
+		if opts.Verbose {
+			for _, d := range pl.Details {
+				fmt.Fprintf(os.Stderr, "cotty agent: detail: %s\n", d)
+			}
+		}
 	}
 	// A commondir file created in a git directory that had none would
-	// point the person's git at a config the agent wrote: stop the agent.
-	tripped := make(chan string, 1)
-	stopWatch, err := watchGitDirs(pl.GitWatch, func(p string) {
+	// point the person's git at a config the agent wrote, and a .git
+	// created in a project that had none would be a repository of the
+	// agent's making: stop the agent.
+	type trip struct{ path, moved string }
+	tripped := make(chan trip, 1)
+	stopWatch, err := watchGitDirs(gitWatchTargets(pl.GitWatch, pl.GitInitWatch), func(p, moved string) {
 		select {
-		case tripped <- p:
+		case tripped <- trip{p, moved}:
 		default:
 		}
 		_ = cmd.Process.Kill()
@@ -309,7 +340,22 @@ func runOutside(pl *Plan, opts Options, cg string) int {
 		_ = os.Remove(filepath.Join("/sys/fs/cgroup", cg))
 	}
 	select {
-	case p := <-tripped:
+	case t := <-tripped:
+		if filepath.Base(t.path) == ".git" {
+			// Taken out of the way again now that no process of the agent
+			// is left: one could have made a new one before the kill.
+			if again := disarm(t.path, true); again != "" && t.moved == "" {
+				t.moved = again
+			}
+			where := "removed it"
+			if t.moved != "" {
+				where = "moved it to " + t.moved
+			}
+			return fail("%s appeared while the agent ran, in a project that had no git repository: its hooks and config would run "+
+				"with your rights when you use git there. cotty %s and stopped the agent. If you created it yourself, move it back; "+
+				"start with --allow-git-init to let an agent create a repository there", t.path, where)
+		}
+		p := t.path
 		return fail("the agent created %s, which would point git at a config of its choosing; cotty removed it and stopped the agent", p)
 	default:
 	}

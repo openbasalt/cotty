@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"os"
+	"time"
 
 	"github.com/openbasalt/cotty/internal/attach"
 	"github.com/openbasalt/cotty/internal/harden"
+	"github.com/openbasalt/cotty/internal/peer"
 	"github.com/openbasalt/cotty/internal/proto"
 	"github.com/openbasalt/cotty/internal/session"
 )
@@ -79,17 +83,66 @@ func runShare(args []string) int {
 	return 0
 }
 
+// runKill ends a session. While nobody is attached to it no reattach code
+// is needed (issue #19: a person who closed the terminal without noting
+// the code could not end the session): the broker admits this process,
+// classified as a person, to end the session and do nothing else
+// (docs/protocol.md section 7). With a person attached the code is asked
+// for, as for attach.
 func runKill(args []string) int {
 	if len(args) != 1 {
 		return fail("usage: cotty kill SESSION")
 	}
-	cl, err := control(args[0], "cotty-kill")
+	verifier, err := brokerVerifier()
 	if err != nil {
+		return fail("%v", err)
+	}
+	dir, err := session.Dir()
+	if err != nil {
+		return fail("%v", err)
+	}
+	name, err := session.Resolve(dir, args[0])
+	if err != nil {
+		return fail("%v", err)
+	}
+	paths := session.PathsFor(dir, name)
+	meta, _ := session.ReadMeta(paths.Meta)
+	asked := false
+	prompt := func(wrong bool) (string, error) {
+		if !asked {
+			asked = true
+			fmt.Fprintf(os.Stderr, "cotty kill: a person is attached to session %s: end it from there (exit its shell), "+
+				"or type its reattach code (^] c in that client shows it)\n", name)
+		}
+		return attach.PromptCode(wrong)
+	}
+	cl, _, err := attach.Connect(attach.ConnectOptions{Socket: paths.Socket, Session: name,
+		Hello: proto.Hello{Role: proto.RoleControl, Client: "cotty-kill"}, Detached: true, PromptCode: prompt,
+		Harden: harden.Process, Verifier: verifier})
+	if err != nil {
+		var pe *proto.Error
+		if errors.As(err, &pe) && pe.Code == proto.ErrRoleDenied {
+			return fail("%v\ncotty kill: run it from a terminal of your own, outside every cotty session and outside cotty agent", err)
+		}
 		return fail("%v", err)
 	}
 	defer cl.Close()
 	if err := cl.Call(context.Background(), "kill", nil, nil); err != nil {
 		return fail("%v", err)
 	}
+	// The broker ends once the session's shell is gone.
+	if meta.BrokerPID > 0 {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			st, err := peer.ReadStat(meta.BrokerPID)
+			if err != nil || (meta.BrokerStart != 0 && st.StartTime != meta.BrokerStart) || st.State == "Z" {
+				fmt.Printf("cotty: session %s ended\n", name)
+				return 0
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return fail("session %s was asked to end, but its broker (pid %d) still runs; its shell may ignore SIGHUP", name, meta.BrokerPID)
+	}
+	fmt.Printf("cotty: session %s asked to end\n", name)
 	return 0
 }

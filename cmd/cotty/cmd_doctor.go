@@ -67,7 +67,7 @@ func sessionsSummary(layer2 string, checks []confine.Check) (string, string) {
 	case layer2 == "unavailable":
 		return "unavailable (cotty agent cannot start here)", ""
 	case status["binary"] == "warn":
-		return "weak (the cotty binary can be replaced by your user)", "Sessions report weak until cotty is installed root-owned (see the binary line above)."
+		return "weak (the cotty binary can be replaced by your user)", "Sessions report weak, and agents started with this cotty agent are weak with no session binding enforced, until cotty is installed root-owned (see the binary line above)."
 	case status["landlock"] == "fail":
 		return "weak (no Landlock: agents cannot be confined here)", "Sessions report every agent weak on a kernel without Landlock (see the landlock line above)."
 	case guardRunning:
@@ -91,7 +91,9 @@ func sessionChecks() []confine.Check {
 		if ok, why := peer.ExeTrust(exe, os.Getuid()); ok {
 			add("binary", "ok", exe, "Root-owned and not writable by you: a person attach is checked against this binary, so sessions report assurance confined or strong.")
 		} else {
-			add("binary", "warn", exe, "This cotty can be replaced by your user ("+why+"), so a program of yours could pose as the attach client; sessions report assurance weak. Install cotty from a package or as root in /usr/local/bin.")
+			add("binary", "warn", exe, "This cotty can be replaced by your user ("+why+"), so a program of yours could pose as the attach client; sessions report assurance weak. "+
+				"Agents started with this binary's cotty agent are confined, but sessions report them weak (from an untrusted cotty binary) and do not enforce their session binding (--session). "+
+				"Install cotty from a package or as root in /usr/local/bin.")
 		}
 	}
 	cfgPath := secretsrc.DefaultConfigPath()

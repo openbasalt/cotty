@@ -31,6 +31,11 @@ import (
 const (
 	AuthCreator = "creator" // the one-time token cotty new hands the broker
 	AuthCode    = "code"    // the reattach code shown at detach
+	// AuthDetached asks to end a session nobody is attached to without
+	// the reattach code (`cotty kill`, docs/protocol.md section 7): a
+	// control connection admitted this way may only call info and kill.
+	// No secret is proven, so the client sends nothing that matters on it.
+	AuthDetached = "detached"
 )
 
 // CodeKDFIterations is the PBKDF2 iteration count for reattach code keys.

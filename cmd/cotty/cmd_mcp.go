@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/openbasalt/cotty/internal/mcp"
@@ -53,10 +54,24 @@ func runMCP(args []string) int {
 	}
 	srv := &mcp.Server{AgentSocket: agentSocket(*sock), Session: *sess,
 		Log: log.New(w, "cotty-mcp ", log.LstdFlags|log.Lmicroseconds)}
+	// Under `cotty agent`, the sessions it bound the agent to: only those
+	// are listed, and the only one is the default. A hint for the model;
+	// the brokers enforce the binding themselves.
+	if v, ok := os.LookupEnv("COTTY_AGENT_SESSIONS"); ok {
+		srv.Bound = []string{}
+		for _, n := range strings.Split(v, ",") {
+			if n == "*" || session.ValidName(n) {
+				srv.Bound = append(srv.Bound, n)
+			}
+		}
+		if srv.Session == "" && len(srv.Bound) == 1 && srv.Bound[0] != "*" {
+			srv.Session = srv.Bound[0]
+		}
+	}
 	if srv.AgentSocket == "" {
 		srv.AgentDir = agentDirFor(*agentDir)
 	}
-	srv.Log.Printf("start pid=%d agent_socket=%q agent_dir=%q default_session=%q", os.Getpid(), srv.AgentSocket, srv.AgentDir, srv.Session)
+	srv.Log.Printf("start pid=%d agent_socket=%q agent_dir=%q default_session=%q bound=%q", os.Getpid(), srv.AgentSocket, srv.AgentDir, srv.Session, srv.Bound)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

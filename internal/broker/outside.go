@@ -259,10 +259,16 @@ func uptimeTicks() uint64 {
 // full pass still looks at it).
 func youngUntil(pid int, uptime uint64, now time.Time) time.Time {
 	st, err := peer.ReadStat(pid)
-	if err != nil || uptime == 0 || st.StartTime > uptime {
+	if err != nil || uptime == 0 {
 		return time.Time{}
 	}
-	age := time.Duration(uptime-st.StartTime) * time.Second / userHZ
+	// /proc/uptime has a coarser grain than a start time in clock ticks:
+	// a process that started in the tick the uptime was read in can seem
+	// to start after it. It is new, not old.
+	age := time.Duration(0)
+	if st.StartTime < uptime {
+		age = time.Duration(uptime-st.StartTime) * time.Second / userHZ
+	}
 	if age >= holderYoung {
 		return time.Time{}
 	}

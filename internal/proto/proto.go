@@ -41,6 +41,37 @@ const (
 	AssuranceInsecure = "insecure"
 )
 
+// Why an agent is weak (the agent's verdict, the person's status line and
+// State.AssuranceReason). An agent that `cotty agent` started can still be
+// weak: the broker trusts only what its own, root-owned cotty binary
+// reports, and a launcher without Landlock confines too little.
+const (
+	// WeakUnconfined: not started with `cotty agent`, or its confinement
+	// could not be verified.
+	WeakUnconfined = "unconfined"
+	// WeakUntrustedBinary: the cotty binary behind the agent (or the
+	// broker's own) is not root-owned in a root-owned path, or the agent
+	// was started by another cotty binary than the broker's; the broker
+	// cannot trust what that binary reports, so the agent's session
+	// binding is not enforced either.
+	WeakUntrustedBinary = "untrusted_binary"
+	// WeakNoLandlock: started with `cotty agent --allow-no-landlock` on a
+	// kernel without Landlock.
+	WeakNoLandlock = "no_landlock"
+)
+
+// WeakReason words a weak kind for people, short enough for the status
+// line and `cotty ls`.
+func WeakReason(kind string) string {
+	switch kind {
+	case WeakUntrustedBinary:
+		return "untrusted cotty binary"
+	case WeakNoLandlock:
+		return "agent without Landlock"
+	}
+	return "agent not started with cotty agent"
+}
+
 // Error codes (docs/protocol.md section 11).
 const (
 	ErrHelloRequired       = "hello_required"
@@ -74,6 +105,21 @@ const (
 	ErrConfirmationStale = "confirmation_stale"
 	// ErrTooManyRequests: a per-connection or per-session cap was hit.
 	ErrTooManyRequests = "too_many_requests"
+	// ErrSecretUnavailable: the secret is configured but its value could
+	// not be read or put on the masking list now (term_mask).
+	ErrSecretUnavailable = "secret_unavailable"
+	// ErrAgentHost: the session's terminal hosts an agent (a `cotty agent`
+	// or `cotty mcp` runs on it, or the peer itself runs in the session);
+	// no agent may reach it (docs/protocol.md section 4).
+	ErrAgentHost = "agent_host"
+	// ErrNotBound: the agent was started by `cotty agent` without this
+	// session in its binding (--session).
+	ErrNotBound = "not_bound"
+	// ErrKeyPending: a key sequence that someone else started at the
+	// shell's line editor (a lone Esc, C-x, C-], a numeric argument) is
+	// still waiting for its next key; the agent's first byte would finish
+	// it instead of being typed.
+	ErrKeyPending = "key_pending"
 )
 
 // ErrFrameTooLarge is returned for frames above MaxFrame.
@@ -217,6 +263,8 @@ type Hello struct {
 	Cols   int    `json:"cols,omitempty"`
 	// Auth asks for admission by a shared secret (AuthCreator or
 	// AuthCode); the secret itself never crosses the socket (auth.go).
+	// AuthDetached asks for a control connection that may only end a
+	// session nobody is attached to.
 	Auth string `json:"auth,omitempty"`
 	// Nonce is the client's fresh nonce for the admission proofs (hex).
 	Nonce string `json:"nonce,omitempty"`
@@ -253,8 +301,19 @@ type Info struct {
 	Policy    string `json:"policy"`
 	Persons   int    `json:"persons"`
 	Agents    int    `json:"agents"`
-	Rows      int    `json:"rows"`
-	Cols      int    `json:"cols"`
+	// IdleAgents counts the agents bound to this session by `cotty agent`
+	// whose launcher runs but whose MCP server is not connected (it
+	// connects at its first tool call and may drop when idle). Only
+	// confined agents, whose binding the broker reads from the trusted
+	// init stage, are counted; a weak agent counts only while connected.
+	// Given to persons and control connections only.
+	IdleAgents int `json:"idle_agents,omitempty"`
+	Rows       int `json:"rows"`
+	Cols       int `json:"cols"`
+	// Assurance and AssuranceReason are the session's (State); empty
+	// from an older broker.
+	Assurance       string `json:"assurance,omitempty"`
+	AssuranceReason string `json:"assurance_reason,omitempty"`
 }
 
 // Program describes the foreground process of the session.
@@ -301,12 +360,24 @@ type Confirmation struct {
 	Mismatch bool `json:"mismatch,omitempty"`
 }
 
-// Shell is what OSC 133 shell integration marks tell (hints only).
+// Shell is what OSC 133 shell integration marks tell (hints only), plus
+// LineEditor, which the broker reads from the kernel.
 type Shell struct {
 	Integration bool   `json:"integration"`
 	AtPrompt    bool   `json:"at_prompt"`
 	LastCommand string `json:"last_command"`
 	ExitCode    *int   `json:"exit_code"`
+	// Marks counts the prompt start (A) and command finished (D) marks
+	// seen; it does not move while private mode is on. A hint, like the
+	// marks themselves.
+	Marks int64 `json:"marks"`
+	// LineEditor is true when a shell waits at its line editor: the
+	// foreground process group is the session's shell (or a single
+	// process running a shell binary) and the terminal is in the mode a
+	// line editor uses (not canonical, no echo). It comes from the PTY
+	// and /proc, not from what programs print. Nil from a broker that
+	// does not report it.
+	LineEditor *bool `json:"line_editor,omitempty"`
 }
 
 // State is the session state object (docs/protocol.md section 8).
@@ -334,6 +405,9 @@ type State struct {
 	// RequireConfined is true when agent connections with assurance weak
 	// are refused (--require-confined).
 	RequireConfined bool `json:"require_confined"`
+	// AssuranceReason says in a few words why the assurance is weak
+	// (proto.WeakReason); empty otherwise.
+	AssuranceReason string `json:"assurance_reason,omitempty"`
 }
 
 // Keyboard values.
@@ -372,12 +446,40 @@ type Status struct {
 	PendingAttach []AttachRequest `json:"pending_attach"`
 	AgentText     string          `json:"agent_text"`
 	AgentActiveAt string          `json:"agent_active_at,omitempty"`
-	// WeakAgents counts connected agents whose assurance is weak (not
-	// started through cotty agent); the status line warns about them.
-	WeakAgents int `json:"weak_agents"`
+	// WeakAgents counts connected agents whose assurance is weak; the
+	// status line warns about them. WeakUntrustedBinary and
+	// WeakNoLandlock count the ones among them that cotty agent started
+	// (proto.WeakUntrustedBinary, proto.WeakNoLandlock); the rest were not
+	// started with cotty agent (or their confinement could not be
+	// verified).
+	WeakAgents          int `json:"weak_agents"`
+	WeakUntrustedBinary int `json:"weak_untrusted_binary,omitempty"`
+	WeakNoLandlock      int `json:"weak_no_landlock,omitempty"`
 	// RefusedAgents counts agent connections refused by
 	// --require-confined since the session started.
 	RefusedAgents int `json:"refused_agents"`
+	// HistoryCovered is true, while private mode is on, when the
+	// foreground job is the session's shell running cotty's shell
+	// integration, which keeps command lines typed in private mode out of
+	// its history. False otherwise: the status line then says that
+	// history is not covered.
+	HistoryCovered bool `json:"history_covered"`
+	// AgentLabel names the agent that typed AgentText ("claude 4242": the
+	// command `cotty agent` started and the pid of its init stage; for an
+	// agent not started by `cotty agent`, the name of the process that
+	// started its MCP server, which that process chose itself).
+	AgentLabel string `json:"agent_label,omitempty"`
+	// KeyPending names a key sequence the person started at the shell's
+	// line editor that still waits for its next key ("Esc", "C-x"): agent
+	// input is refused (key_pending) until the person finishes it.
+	KeyPending string `json:"key_pending,omitempty"`
+	// HostsAgent is true while the session's terminal hosts an agent;
+	// agents cannot reach the session then.
+	HostsAgent bool `json:"hosts_agent,omitempty"`
+	// IdleAgents counts the agents bound to this session that may connect
+	// but are not connected now (Info.IdleAgents); the status line shows
+	// them with the connected ones.
+	IdleAgents int `json:"idle_agents,omitempty"`
 }
 
 // Cursor is a screen cursor.
@@ -413,6 +515,9 @@ type Since struct {
 type Sent struct {
 	Sent      int  `json:"sent"`
 	HeldEnter bool `json:"held_enter"`
+	// OutputSeq is the output counter agents see (WaitResult.OutputSeq)
+	// right before the input was written.
+	OutputSeq int64 `json:"output_seq"`
 }
 
 // WaitArgs are the wait args.
@@ -429,6 +534,10 @@ type WaitResult struct {
 	Reason  string `json:"reason"`
 	Match   string `json:"match,omitempty"`
 	State   State  `json:"state"`
+	// OutputSeq counts the output agents may see; it moves when an
+	// output event would be sent, never while private mode or secret
+	// input is on.
+	OutputSeq int64 `json:"output_seq"`
 }
 
 // Wait conditions.

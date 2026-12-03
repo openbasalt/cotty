@@ -32,8 +32,11 @@ type fakeBroker struct {
 	state  proto.State
 	since  []string
 	typed  []string
+	seq    int64 // output_seq in wait results
 	// onType runs (locked) after an accepted type/keys request.
 	onType func(f *fakeBroker, text string)
+	// typeErr, when set, refuses type and keys requests.
+	typeErr *proto.Error
 }
 
 func newFake(t *testing.T, dir, name string, shared bool) *fakeBroker {
@@ -133,6 +136,8 @@ func (f *fakeBroker) op(r proto.Request) (any, *proto.Error) {
 			return nil, proto.Errorf(proto.ErrPrivateMode, "private")
 		case f.state.SecretInput == proto.SecretActive:
 			return nil, proto.Errorf(proto.ErrSecretInputActive, "a secret prompt is active; wait for secret_ended")
+		case f.typeErr != nil:
+			return nil, f.typeErr
 		}
 		var a struct {
 			Text  string   `json:"text"`
@@ -165,14 +170,14 @@ func (f *fakeBroker) wait(r proto.Request) (any, *proto.Error) {
 	deadline := time.Now().Add(time.Duration(a.TimeoutMS) * time.Millisecond)
 	for {
 		f.mu.Lock()
-		st := f.state
+		st, seq := f.state, f.seq
 		f.mu.Unlock()
 		switch a.For {
 		case proto.WaitIdle, proto.WaitChange, proto.WaitPrompt:
 			if a.IdleMS > 0 {
 				time.Sleep(time.Duration(min(a.IdleMS, 50)) * time.Millisecond)
 			}
-			return proto.WaitResult{Matched: true, Reason: a.For, State: st}, nil
+			return proto.WaitResult{Matched: true, Reason: a.For, State: st, OutputSeq: seq}, nil
 		case proto.WaitSecretEnded:
 			if st.SecretInput != proto.SecretActive {
 				return proto.WaitResult{Matched: true, Reason: a.For, State: st}, nil
@@ -549,5 +554,56 @@ func TestSessionInputLock(t *testing.T) {
 	cancel()
 	if _, err := s.lockSession(cctx, "a"); err == nil {
 		t.Fatal("cancelled wait took the lock")
+	}
+}
+
+// TestBoundHints: under a cotty agent binding, the texts about missing
+// sessions say that the binding decides, not only the person's sharing,
+// and never name a session outside the binding (review 2026-12-03: an
+// agent told the person to `cotty share` a session that was shared).
+func TestBoundHints(t *testing.T) {
+	dir := t.TempDir()
+	newFake(t, dir, "work", true)
+	newFake(t, dir, "secretname", true)
+	c := startServer(t, &Server{Dir: dir, Bound: []string{"work"}})
+	text, isErr := c.tool("term_sessions", nil)
+	if isErr || !strings.Contains(text, "- work:") || strings.Contains(text, "secretname") ||
+		!strings.Contains(text, "--session NAME") || !strings.Contains(text, "even when the person shares it") {
+		t.Fatalf("term_sessions, bound: %s", text)
+	}
+	text, isErr = c.tool("term_read", map[string]any{"session": "secretname"})
+	if !isErr || !strings.Contains(text, "error: not_bound") || !strings.Contains(text, "Sharing a session does not add it") ||
+		!strings.Contains(text, "started you for work") || strings.Contains(text, "`cotty share") {
+		t.Fatalf("read outside the binding: %s", text)
+	}
+	m := c.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
+	if ins := m["result"].(map[string]any)["instructions"].(string); !strings.Contains(ins, "for the sessions work") ||
+		!strings.Contains(ins, "sharing it is not enough") || strings.Contains(ins, "secretname") {
+		t.Errorf("instructions, bound: %s", ins)
+	}
+	// Bound to a session that is not shared now: share that one, or be
+	// started for another; the other shared session is not named.
+	c = startServer(t, &Server{Dir: dir, Bound: []string{"build"}})
+	text, _ = c.tool("term_sessions", nil)
+	if !strings.Contains(text, "(build) is shared with agents now") || !strings.Contains(text, "--session NAME") ||
+		strings.Contains(text, "secretname") || strings.Contains(text, "- work") {
+		t.Errorf("term_sessions, bound session not shared: %s", text)
+	}
+	// Bound to nothing.
+	c = startServer(t, &Server{Dir: dir, Bound: []string{}})
+	if text, _ = c.tool("term_sessions", nil); !strings.Contains(text, "without any session") || strings.Contains(text, "work") {
+		t.Errorf("term_sessions, no binding: %s", text)
+	}
+	// --all-sessions and unconfined agents: the sharing is what counts.
+	for _, bound := range [][]string{{"*"}, nil} {
+		c = startServer(t, &Server{Dir: dir, Bound: bound})
+		text, _ = c.tool("term_sessions", nil)
+		if !strings.Contains(text, "- work:") || !strings.Contains(text, "- secretname:") || strings.Contains(text, "--session NAME") {
+			t.Errorf("term_sessions, bound %v: %s", bound, text)
+		}
+		m := c.rpc("initialize", map[string]any{"protocolVersion": "2025-06-18"})
+		if ins := m["result"].(map[string]any)["instructions"].(string); ins != serverInstructions {
+			t.Errorf("instructions, bound %v: %s", bound, ins)
+		}
 	}
 }

@@ -202,7 +202,8 @@ func (b *Broker) serve(uc *net.UnixConn, agentOnly bool) {
 		// The agent endpoint never grants person rights; an unconfined
 		// peer there is a weakly assured agent.
 		c.verdict = peer.Verdict{Failed: []string{"connected through the agent endpoint"},
-			Assurance: proto.AssuranceWeak, AssuranceReason: "agent connection from a peer that is not confined"}
+			Assurance: proto.AssuranceWeak, AssuranceReason: "agent connection from a peer that is not confined",
+			WeakKind: proto.WeakUnconfined, Agent: peer.AgentID{Label: peer.WeakLabel(info)}}
 		if b.cfg.Insecure {
 			c.verdict.Assurance = proto.AssuranceInsecure
 		}
@@ -299,6 +300,15 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 			Data: map[string]any{"role": h.Role, "reason": proto.ErrRoleDenied, "admission": "agent_endpoint"}})
 		return proto.Errorf(proto.ErrRoleDenied, "the agent endpoint only serves the agent and info roles")
 	}
+	if (h.Role == proto.RoleAgent || h.Role == proto.RoleInfo && !c.verdict.Person) && b.runsInSession(c) {
+		// A process of this session asking as an agent: the session runs
+		// an agent from now on, shared or not (`cotty agent` announces
+		// itself this way before it starts the agent; host.go).
+		b.noteAgentHere(c.info.PID, c.info.StartTime)
+		b.auditf(audit.Record{Event: audit.Attach, Outcome: "denied", Subject: c.subject(),
+			Data: map[string]any{"role": h.Role, "client": h.Client, "reason": proto.ErrAgentHost}})
+		return proto.Errorf(proto.ErrAgentHost, "the agent runs in this session's terminal; no agent may read or type there")
+	}
 	switch h.Role {
 	case proto.RoleAgent:
 		if !shared {
@@ -309,6 +319,19 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 			// A person-capable peer asking for less still is an agent here.
 			c.verdict.Assurance = proto.AssuranceWeak
 			c.verdict.AssuranceReason = "agent connection from a peer that is not confined"
+			c.verdict.WeakKind = proto.WeakUnconfined
+		}
+		if perr := b.agentScope(c); perr != nil {
+			b.auditf(audit.Record{Event: audit.Attach, Outcome: "denied", Subject: c.subject(),
+				Data: map[string]any{"role": c.role, "client": h.Client, "reason": perr.Code}})
+			c.role = ""
+			return perr
+		}
+		if c.verdict.Assurance == proto.AssuranceWeak {
+			// Why an agent is weak, for whoever reads the broker log (the
+			// status line has room for a few words only). The reason names
+			// processes and binaries, never anything typed.
+			b.logf("agent %s (pid %d) is weak (%s): %s", agentLabel(c), c.info.PID, c.verdict.WeakKind, c.verdict.AssuranceReason)
 		}
 		if requireConfined && peer.Rank(c.verdict.Assurance) < peer.Rank(proto.AssuranceConfined) {
 			b.mu.Lock()
@@ -329,6 +352,13 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 	case proto.RoleInfo:
 		if !c.verdict.Person && !shared {
 			return proto.Errorf(proto.ErrNotShared, "the session is not shared with agents")
+		}
+		if !c.verdict.Person {
+			// An agent asking about the session: the same scope as for the
+			// agent role (term_sessions lists only what it may use).
+			if perr := b.agentScope(c); perr != nil {
+				return perr
+			}
 		}
 		c.role = proto.RoleInfo
 		c.reply(id, b.helloResult(c), nil)
@@ -416,6 +446,9 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 	if b.cfg.Insecure && h.Auth == "" {
 		b.mu.Unlock()
 		return admission{how: "insecure"}, nil
+	}
+	if h.Auth == proto.AuthDetached {
+		return b.admitDetachedLocked(c, h)
 	}
 	if h.Auth != "" && h.Auth != proto.AuthCreator && h.Auth != proto.AuthCode {
 		b.mu.Unlock()
@@ -519,6 +552,43 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 	e.Challenge = b.challengeLocked(c, proto.AuthCode)
 	b.mu.Unlock()
 	return admission{how: "code"}, e
+}
+
+// admitDetachedLocked admits a control connection that may only end the
+// session, without the reattach code, while no person is attached (issue
+// #19: a person who closed the terminal without noting the code could not
+// end the session, nor start a new one under its name). It is called with
+// b.mu held and releases it.
+//
+// The peer already passed the person classification (hello): the same
+// uid, user and pid namespaces as the broker, the broker's own trusted
+// binary at a controlling terminal outside every cotty session, not in an
+// agent cgroup, not tagged by the guard, not an agent SELinux domain.
+// Every process that passes it can already end the session with a signal
+// to the broker (same uid, same namespaces; the guard's task_kill rule
+// stops only tagged processes, which this classification refuses), so the
+// path gives no process a way to end a session it did not have. A
+// confined agent never gets here: the session socket is not in its view,
+// and its namespaces and seccomp filter fail the classification anyway.
+// What the reattach code protects, the person's role (the unmasked
+// screen, the keyboard), stays behind the code: this connection may call
+// info and kill, nothing else.
+//
+// While a person is attached the code is asked for as before: the person
+// can end the session from there, or show the code with ^] c.
+func (b *Broker) admitDetachedLocked(c *conn, h proto.Hello) (admission, *proto.Error) {
+	if h.Role != proto.RoleControl {
+		b.mu.Unlock()
+		return admission{how: "detached"}, proto.Errorf(proto.ErrBadRequest, "auth detached is for control connections only")
+	}
+	if b.countLocked(proto.RolePerson) > 0 {
+		e := proto.Errorf(proto.ErrCodeRequired, "a person is attached to session %s: end it from there, or enter the reattach code (^] c shows it there)", b.cfg.Name)
+		e.Challenge = b.challengeLocked(c, proto.AuthCode)
+		b.mu.Unlock()
+		return admission{how: "code"}, e
+	}
+	b.mu.Unlock()
+	return admission{how: proto.AuthDetached}, nil
 }
 
 // approve asks the attached persons to approve connection c (after it
@@ -799,6 +869,18 @@ func (b *Broker) handle(c *conn, r proto.Request) {
 		}
 		return
 	}
+	if c.admission == proto.AuthDetached && r.Op != "info" && r.Op != "kill" {
+		// Admitted without the code to end a detached session: nothing else.
+		c.reply(r.ID, nil, proto.Errorf(proto.ErrForbidden, "op %q needs the reattach code; this connection may only end the session", r.Op))
+		return
+	}
+	if c.role == proto.RoleAgent && b.hostCheck(hostFresh) {
+		// An agent started on the session's terminal since this agent
+		// connected: nothing more for it here.
+		c.reply(r.ID, nil, proto.Errorf(proto.ErrAgentHost, "this session's terminal hosts an agent now; no agent may read or type there"))
+		c.closeAfterFlush()
+		return
+	}
 	res, perr := b.op(c, r)
 	c.reply(r.ID, res, perr)
 	if r.Op == "detach" && perr == nil {
@@ -809,7 +891,12 @@ func (b *Broker) handle(c *conn, r proto.Request) {
 func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 	switch r.Op {
 	case "info":
-		return b.info(), nil
+		info := b.info()
+		if c.role != proto.RolePerson && c.role != proto.RoleControl && !(c.role == proto.RoleInfo && c.verdict.Person) {
+			// Agents are not told about other agents bound to the session.
+			info.IdleAgents = 0
+		}
+		return info, nil
 	case "state":
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -910,7 +997,7 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 		default:
 			// Never the engine's own error: it could describe the value
 			// (too short for the list). The broker log has the cause.
-			return nil, proto.Errorf(proto.ErrUnsupported, "%v; try again later or ask the person", ErrNotMaskable)
+			return nil, proto.Errorf(proto.ErrSecretUnavailable, "%v; try again later or ask the person", ErrNotMaskable)
 		}
 	case "resize":
 		var a struct {
@@ -959,6 +1046,9 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 		b.auditLocked(audit.Record{Event: audit.PrivateMode, Subject: c.subject(), Data: map[string]any{"on": a.On}})
 		b.bumpLocked()
 		b.mu.Unlock()
+		if !a.On {
+			go b.redrawAfterPrivate()
+		}
 		return nil, nil
 	case "confirm":
 		var a struct {
@@ -1027,6 +1117,17 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 		}
 		return map[string]string{"code": code}, nil
 	case "kill":
+		if c.admission == proto.AuthDetached {
+			b.mu.Lock()
+			persons := b.countLocked(proto.RolePerson)
+			b.mu.Unlock()
+			if persons > 0 {
+				// A person attached (with the code) since this connection
+				// was admitted.
+				return nil, proto.Errorf(proto.ErrForbidden, "a person attached to session %s meanwhile: end it from there, or use the reattach code", b.cfg.Name)
+			}
+			b.logf("ended without the reattach code by pid %d (%s, %s): no person was attached", c.info.PID, c.info.Exe, c.info.TTY)
+		}
 		b.kill()
 		return nil, nil
 	}
@@ -1040,9 +1141,13 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 func (b *Broker) setShared(c *conn, on bool, requireConfined *bool) error {
 	b.mu.Lock()
 	var err error
-	if on && !b.ended {
+	switch {
+	case on && !b.ended && !b.hosting:
 		err = b.openAgentLocked()
-	} else {
+	case on && b.hosting:
+		// Shared, but the endpoint comes back only once the agent running
+		// on the terminal has ended (host.go).
+	default:
 		b.closeAgentLocked()
 	}
 	if err != nil {
@@ -1080,7 +1185,9 @@ func (b *Broker) info() proto.Info {
 	rows, cols := b.model.Size()
 	return proto.Info{Session: b.cfg.Name, Created: b.created.UTC().Format(time.RFC3339),
 		BrokerPID: b.selfPID(), Shared: b.shared, Policy: b.cfg.Policy,
-		Persons: b.countLocked(proto.RolePerson), Agents: b.countLocked(proto.RoleAgent), Rows: rows, Cols: cols}
+		Persons: b.countLocked(proto.RolePerson), Agents: b.countLocked(proto.RoleAgent), IdleAgents: b.idleAgentsLocked(),
+		Rows: rows, Cols: cols,
+		Assurance: b.assuranceLocked(), AssuranceReason: b.assuranceReasonLocked()}
 }
 
 // maskContextLines is how many committed lines before a read (the screen,
@@ -1257,8 +1364,9 @@ func (b *Broker) wait(c *conn, a proto.WaitArgs) (any, *proto.Error) {
 	result := func(matched bool, reason, match string) (any, *proto.Error) {
 		b.mu.Lock()
 		st := b.stateLocked()
+		seq := b.agentSeq
 		b.mu.Unlock()
-		return proto.WaitResult{Matched: matched, Reason: reason, Match: match, State: st}, nil
+		return proto.WaitResult{Matched: matched, Reason: reason, Match: match, State: st, OutputSeq: seq}, nil
 	}
 	for {
 		b.mu.Lock()

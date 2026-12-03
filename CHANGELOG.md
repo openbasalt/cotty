@@ -2,6 +2,152 @@
 
 ## Unreleased
 
+- Status line: a lock that has to take its short form keeps the whole
+  name of the program reading the keys. Since the status line gives way
+  by importance, a lock next to a long agent command was cut to `LOCK
+  sleep | pyt>`, hiding the python3 that read a fake password prompt
+  (matrix row `u-fake-lock-pipeline`).
+- Status line: the agents count now says who may type into the session,
+  not only who is connected. It read `agents:0` while a `cotty agent
+  --session` run waited for its first tool call, and fell from 2 to 1
+  while both agent CLIs still ran, because an agent's MCP server
+  connects lazily and may drop when idle. The broker now also counts the
+  `cotty agent` runs bound to the session that are alive, found in
+  `/proc` from what no agent can forge (pid 1 of its own pid namespace
+  running the trusted binary's init stage, its launcher as parent), and
+  shows those without a connection as idle: `agents:2 (1 idle)`, and
+  `2 (1 idle)` in `cotty ls`. One that ends leaves the count at once (a
+  pidfd on its init stage). Weak agents count only while connected
+  (docs/broker.md, Status line and hotkeys; docs/security.md, Agents
+  bound but not connected).
+- `cotty mcp`: an agent with a session binding was told that sessions
+  missing from `term_sessions` were not shared and that the person should
+  run `cotty share NAME`, also for a session that was shared. The texts
+  of `term_sessions`, `not_bound`, `no_session` and the server
+  instructions now say that another session needs `cotty agent --session
+  NAME` when the agent is started, sharing it is not enough, and name
+  only sessions of the agent's own binding (docs/mcp.md).
+- `cotty kill` ends a session nobody is attached to without the reattach
+  code (issue #19: a terminal closed without noting the code left the
+  session impossible to end but by killing its broker, and `cotty new`
+  kept refusing the name). The broker allows it to a process it
+  classifies as a person, which could end the session with a signal
+  anyway, and that connection can do nothing else; reattaching still
+  needs the code, and with a person attached `cotty kill` asks for it
+  and says why (docs/security.md, Ending a detached session). `cotty new
+  --name X` for a name in use says how to attach to or end it, a wrong
+  code at `cotty attach` says what to do when the code is lost, and a
+  client from another cotty binary than the one that started the
+  session names the binary to use instead of "listener pid N runs
+  "cotty", not "cotty-test"".
+- Attach: after the terminal window changed size, an old copy of the
+  status line could stay in the middle of the screen, with its end
+  wrapped onto the row below. Terminals that rewrap rows on a width
+  change (VTE in GNOME Terminal and Ptyxis, kitty, foot, Konsole) had
+  rewrapped the old status row before the client knew the new size, and
+  the client only drew the new line at the bottom. The client now
+  repaints the whole screen from its copy of the session after a resize
+  (as tmux and screen do), keeps the cursor's row when the window gets
+  shorter, turns autowrap off while it draws so a line drawn for the old
+  width is cut instead of wrapped, and resizes the session to each size
+  in order, so several quick changes end at the last one. The status
+  line is laid out by priority when it does not fit: what the agent
+  typed and other notes go first, the session name and the alerts stay,
+  shortened and then cut (docs/broker.md, Status line and hotkeys).
+- An agent that `cotty agent` started from a cotty binary the broker does
+  not trust (a build in your home directory) was reported as "1
+  unconfined agent (not started with cotty agent)". It is still weak,
+  and its session binding is still not enforced (the trust rule is
+  unchanged), but every report now says why: the status line reads "1
+  agent from an untrusted cotty binary" ("1 agent without Landlock" for
+  `--allow-no-landlock`), `cotty ls` has an ASSURANCE column (`weak
+  (untrusted cotty binary)`), the state has `assurance_reason`, the
+  person's status counts weak agents by reason, and the broker log names
+  each weak agent with its reason. `cotty agent` warns at start when its
+  own binary would not be trusted by sessions, and `cotty doctor` says
+  what follows for agents (docs/security.md, Assurance levels).
+- Masking: `term_mask` for a configured secret whose value cannot be read
+  or put on the list now answers the new error `secret_unavailable`.
+  It used to answer `unsupported`, which the MCP server explained as "no
+  secret sources are configured", so a refusal in a session older than
+  the first secret looked like the session ignored secrets added later
+  (it does not: the broker reads secrets.conf again on every term_mask).
+  The refusal seen was a value that occurs in its own replacement text
+  (`[masked:NAME]`): `cotty secrets add` now refuses such a typed value
+  and `cotty secrets check` reports it NOT MASKED.
+- `cotty doctor` has an `ssh` line, and docs/confinement.md a paragraph,
+  explaining why ssh from a confined agent stops with `Bad owner or
+  permissions on /etc/ssh/ssh_config.d/...` (root-owned files appear
+  owned by nobody in the agent's user namespace). The agent still gets
+  no ssh keys; ssh works in the shared session.
+- `cotty new --help` and `cotty attach --help` list the session keys
+  behind the `Ctrl-]` prefix.
+- `cotty agent` sums up home entries that resolve outside `$HOME` in one
+  start note (how many, under which directory) instead of one line per
+  entry; `--verbose` prints the per path lines.
+- `cotty agent` no longer places an empty `.git` in a project without
+  one. Agent tools took the project for a repository (Claude Code opened
+  a diff panel that only said "Diff unavailable") while git said it was
+  not one. The launcher now watches the project's top directory instead:
+  a `.git` the agent creates there is moved aside to
+  `.git.cotty-quarantine-XXXXXXXX` and the agent is stopped, as with a
+  planted `commondir`. A `git init` you run yourself in the shared
+  session while an agent runs is treated the same way; move it back, or
+  use `--allow-git-init`.
+- Shell integration: the session's bash or zsh (the default shell, or a
+  lone `bash` or `zsh` after `--`) loads cotty's hooks, after your own
+  startup files as the shell reads them. They print OSC 133 marks (prompt,
+  command start, command executed, exit code) and keep command lines
+  typed in private mode out of the shell's history list and HISTFILE.
+  `COTTY_SHELL_INTEGRATION=0` turns it off. fish is not covered
+  (docs/broker.md, Shell integration; docs/security.md, Private mode and
+  shell history).
+- Private mode: the status line reads `PRIVATE: screen hidden, history
+  not covered` while the program in front is not the session's shell
+  with the integration (a nested shell, ssh, a REPL).
+- Private mode: the command typed after private mode ended, on the
+  prompt row drawn during it, no longer reads `[private]`: at an empty
+  prompt of the integrated shell the broker has the shell draw its prompt
+  again. The row taint itself stays (docs/security.md).
+- `term_run` returns as soon as a shell waits at its line editor again
+  after the command's output, which the broker reads from the PTY and
+  /proc (new `shell.line_editor` and `shell.marks` in the state,
+  `output_seq` in `type` and `wait` results). It used to wait for its
+  whole timeout without shell integration when the prompt did not match
+  its heuristic. OSC 133 marks only add the exit code.
+- Agent scope (security, review 2026-12-03): a session whose terminal
+  runs an agent (`cotty agent`, `cotty mcp` or a `cotty-agent*` cgroup in
+  its process tree, or a process of it that connects as an agent) is out
+  of every agent's reach while that agent runs: its agent endpoint is
+  removed, agent connections are closed and new ones get `agent_host`,
+  and what the terminal shows meanwhile reads `[private]` afterwards. An
+  agent could read the session it ran in (its own conversation and
+  permission prompts) and type into it, and other agents could type into
+  an agent CLI's input box. It is not private mode: the shell
+  integration's private state does not change, so your commands around
+  the agent stay in the history, and the prompt drawn when the agent
+  exited is drawn again at an empty prompt, as after private mode.
+- `cotty agent --session NAME` (repeatable) and `--all-sessions`: the
+  sessions a confined agent may use. Without them the agent reaches no
+  session (breaking: add `--session` to existing `cotty agent` command
+  lines). The broker reads the binding from the agent's init stage, which
+  the agent cannot change, and answers `not_bound` for other sessions
+  (also to `info`, so `term_sessions` does not list them). Agents started
+  without `cotty agent` are not bound; `--require-confined` keeps them
+  out.
+- Agent input is refused with `key_pending` while the shell's line
+  editor waits for the next key of a sequence the person (or another
+  agent) started: Esc, C-x, C-], Esc C-] or a numeric argument. The
+  agent's first byte finished that sequence: `echo` reached the shell as
+  `cho` after the person's Esc, or after `Ctrl-]` `Ctrl-]`, which sends
+  readline's character search. The status line shows `Esc pending (^C)`.
+- Status line: with more than one agent attached it names the agent that
+  typed (`agent claude 4242> make test`); it shows `runs an agent: hidden from
+  agents` while the session hosts one.
+- Protocol (additive): error codes `agent_host`, `not_bound`,
+  `key_pending`; status fields `agent_label`, `key_pending`,
+  `hosts_agent`; audit event `agent.host`.
+
 - Confirm policy: agent text may no longer hold any `!`. A `!` before a
   blank, `=` or `(` was allowed, and the editing keys agents keep turned
   it into a history reference afterwards (`echo ! `, Backspace, `-2`):

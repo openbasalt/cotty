@@ -50,7 +50,11 @@ type Model struct {
 	private    bool
 	privPerson bool
 	privSecret bool
-	frozen     *frozenView
+	// privHost: an agent runs on the session's terminal (host.go). What
+	// it draws there (its conversation, its permission prompts) is no
+	// agent's to read, also after it exits.
+	privHost bool
+	frozen   *frozenView
 	// Private mode taint lives in the emulator's cells (taintMark, see
 	// markCell): every cell of a row that shows text written during
 	// private mode carries the mark. The emulator moves cells with their
@@ -71,6 +75,14 @@ type Model struct {
 	shell       shellMarks
 	marksSeen   int64 // counter of A and D marks, for wait prompt
 	promptMarks int64 // counter of A marks (live, for the broker)
+	// hooks: an A mark carried cotty=1, which cotty's own shell
+	// integration prints (live, for the person's status line; a hint the
+	// broker combines with what the kernel says, see historyCoveredLocked).
+	hooks bool
+	// promptAt is where the last A mark was printed (row, col), for
+	// PromptAtLineStart.
+	promptAt   [2]int
+	promptSeen bool
 
 	// replies holds what the emulator answers to queries (DA, DSR);
 	// the broker forwards it to the PTY when no person is attached.
@@ -326,7 +338,7 @@ func (m *Model) SetPrivate(on bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.privPerson = on
-	m.setHiddenLocked(m.privPerson || m.privSecret)
+	m.setHiddenLocked(m.hiddenLocked())
 }
 
 // SetSecretInput hides the screen from agents while a secret prompt is
@@ -338,8 +350,22 @@ func (m *Model) SetSecretInput(on bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.privSecret = on
-	m.setHiddenLocked(m.privPerson || m.privSecret)
+	m.setHiddenLocked(m.hiddenLocked())
 }
+
+// SetHostHidden hides the screen from agents while the session's
+// terminal hosts an agent, as private mode does: rows written meanwhile
+// read [private] afterwards, so the hosted agent's conversation and
+// prompts stay out of every agent's reads once the session is reachable
+// again.
+func (m *Model) SetHostHidden(on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.privHost = on
+	m.setHiddenLocked(m.hiddenLocked())
+}
+
+func (m *Model) hiddenLocked() bool { return m.privPerson || m.privSecret || m.privHost }
 
 // setHiddenLocked freezes the agent's view and starts marking rows, or
 // stops.
@@ -786,6 +812,12 @@ func (m *Model) handleOSC133(data []byte) {
 		m.shell.atPrompt = true
 		m.marksSeen++
 		m.promptMarks++
+		m.promptAt, m.promptSeen = [2]int{p.Y, p.X}, true
+		for _, p := range strings.Split(params, ";") {
+			if p == "cotty=1" {
+				m.hooks = true
+			}
+		}
 	case "B":
 		m.shell.cmdStart = [2]int{p.Y, p.X}
 		m.shell.haveStart = !m.private
@@ -859,6 +891,36 @@ func (m *Model) PromptMarks() int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.promptMarks
+}
+
+// Hooks reports whether cotty's shell integration announced itself (an
+// OSC 133 A mark with cotty=1). Any program can print that mark: the
+// broker uses it only together with what the kernel says about the
+// foreground job.
+func (m *Model) Hooks() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hooks
+}
+
+// CursorRowPrivate reports whether the live row under the cursor reads
+// [private] (it holds text written during private mode or secret input).
+func (m *Model) CursorRowPrivate() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.rowMarkedLocked(m.emu.CursorPosition().Y)
+}
+
+// PromptAtLineStart reports whether the last prompt start mark (A) was
+// printed at the start of a row at or above the cursor: the rows from
+// there to the cursor hold the prompt, not the end of earlier output (a
+// value printed without a final newline). A hint: any program can print
+// the mark, and the broker uses it only to avoid erasing such output
+// from the person's screen (redrawAfterPrivate).
+func (m *Model) PromptAtLineStart() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.promptSeen && m.promptAt[1] == 0 && m.promptAt[0] <= m.emu.CursorPosition().Y
 }
 
 // Resets returns how many emulator panics were recovered.
