@@ -99,6 +99,11 @@ integration, the shell is at its prompt. Statuses:
 | `interactive` | a full-screen program took over (`less`, `vim`, `htop`); drive it with `term_read` and `term_keys` |
 | `private_mode` | the person turned private mode on during the run |
 
+Before any of that, the command must be typed: a refusal (`key_pending`
+while the line editor waits for the rest of a key sequence the person
+started, `private_mode`, `keyboard_held` and the others) is returned as
+the error, nothing is typed and no status is reported.
+
 The output is the lines committed since the command was typed followed by
 the screen, from the row after the command line, without the final prompt
 (at most `max_lines`, default 200). If the screen was cleared or resized
@@ -203,8 +208,8 @@ state:
 Codes: the broker's (docs/protocol.md section 11: `private_mode`,
 `secret_input_active`, `keyboard_held`, `person_typing` with
 `retry_after_ms`, `confirmation_pending`, `policy_denied`, `not_shared`,
-`unknown_secret`, `unsupported`, `session_ended`, `bad_request`,
-`agent_host`, `not_bound`, `key_pending` and the others) and
+`unknown_secret`, `unsupported`, `secret_unavailable`, `session_ended`,
+`bad_request`, `agent_host`, `not_bound`, `key_pending` and the others) and
 the server's own: `no_session`, `ambiguous_session`, `unknown_session`,
 `broker_unreachable`, `bad_arguments`, `unknown_tool`, `cancelled`.
 `term_type`, `term_keys` and `term_run` wait and retry once when the person

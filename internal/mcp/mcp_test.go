@@ -35,6 +35,8 @@ type fakeBroker struct {
 	seq    int64 // output_seq in wait results
 	// onType runs (locked) after an accepted type/keys request.
 	onType func(f *fakeBroker, text string)
+	// typeErr, when set, refuses type and keys requests.
+	typeErr *proto.Error
 }
 
 func newFake(t *testing.T, dir, name string, shared bool) *fakeBroker {
@@ -134,6 +136,8 @@ func (f *fakeBroker) op(r proto.Request) (any, *proto.Error) {
 			return nil, proto.Errorf(proto.ErrPrivateMode, "private")
 		case f.state.SecretInput == proto.SecretActive:
 			return nil, proto.Errorf(proto.ErrSecretInputActive, "a secret prompt is active; wait for secret_ended")
+		case f.typeErr != nil:
+			return nil, f.typeErr
 		}
 		var a struct {
 			Text  string   `json:"text"`

@@ -83,3 +83,27 @@ func TestRunExitCodeNeedsMarks(t *testing.T) {
 		t.Fatalf("exit code: %s", text)
 	}
 }
+
+// TestRunKeyPending: a shell at its line editor with a key sequence the
+// person left open (Esc, C-x) is no place to type a command: term_run
+// gets key_pending, types nothing, and does not report done although
+// the line editor signal says a shell waits.
+func TestRunKeyPending(t *testing.T) {
+	dir := t.TempDir()
+	f := newFake(t, dir, "work", true)
+	f.state.Shell.LineEditor = boolp(true)
+	f.state.AgentMayType = false
+	f.typeErr = proto.Errorf(proto.ErrKeyPending, "the person pressed Esc at the shell prompt")
+	f.onType = func(f *fakeBroker, text string) { f.seq++ }
+	c := startServer(t, &Server{Dir: dir})
+	text, isErr := c.tool("term_run", map[string]any{"command": "echo hi", "timeout_s": 5})
+	if !isErr || !strings.Contains(text, proto.ErrKeyPending) || strings.Contains(text, "status: done") {
+		t.Fatalf("term_run into an open key sequence: %s", text)
+	}
+	f.mu.Lock()
+	typed := len(f.typed)
+	f.mu.Unlock()
+	if typed != 0 {
+		t.Fatalf("typed %d times", typed)
+	}
+}

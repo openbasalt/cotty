@@ -444,6 +444,15 @@ from agents as private mode does: once the agent exits the session is
 reachable again, and the rows written meanwhile read `[private]`. The
 audit log records `agent.host` with what was found.
 
+It is not private mode. The private state the shell integration reads
+does not change (Shell integration above), so the commands you type
+around the agent stay in the shell's history as usual, and the status
+line shows `runs an agent: hidden from agents`, not `PRIVATE`. The
+prompt the shell drew when the agent exited is one of the hidden rows;
+when the shell waits there with an empty line, the integrated shell is
+asked to draw it again, as when private mode ends, so the command you
+type next on that row is readable to agents.
+
 An agent CLI you start without `cotty agent` is seen only through its
 `cotty mcp` or its own connection to the session it runs in; it can
 leave the session's process tree first (`setsid`, `systemd-run --user`),

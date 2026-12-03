@@ -269,6 +269,8 @@ type Broker struct {
 	// with an Enter, or nothing was written yet: a shell at its line editor
 	// then holds an empty line (redrawAfterPrivate).
 	inputEndsEnter atomic.Bool
+	// redraws counts the prompt redraws asked for (redrawAfterPrivate).
+	redraws atomic.Int64
 	// host finds agent processes on the session's terminal (host.go);
 	// nil until the shell runs. hostKick asks hostLoop for a check now.
 	host     *hostScanner
@@ -1861,6 +1863,14 @@ func (b *Broker) historyCoveredLocked(st ttyState) bool {
 // without a final newline before the prompt stays on the person's
 // screen, and stays [private]. Only with cotty's integration loaded.
 //
+// The same holds when the session stops hosting an agent (host.go): the
+// rows written while it ran read [private] like private mode's, the
+// prompt the shell drew when the agent exited among them, so setHosting
+// asks for a redraw too. No redraw while the session still hosts an agent
+// (it would be hidden as well) or while a key sequence is open at the
+// line editor (keyseq.go; an Enter as the last input already closes every
+// sequence, this only makes it explicit).
+//
 // zsh: cotty's TRAPWINCH resets the prompt on SIGWINCH. bash redraws only
 // when the size changed, so the PTY is made one column narrower for a
 // moment and then restored (two SIGWINCH from the kernel, two redraws,
@@ -1872,13 +1882,15 @@ func (b *Broker) redrawAfterPrivate() {
 	st := b.readTTYNow()
 	b.mu.Lock()
 	shell := b.classifier.ShellPID
-	ok := b.shellint && !b.private && !b.secretRaw && shell > 0 && st.ok && st.pgid == shell && !st.icanon && !st.echo &&
-		b.model.CursorRowPrivate() && b.model.PromptAtLineStart()
+	_, _, keyOpen := b.keys.pending()
+	ok := b.shellint && !b.private && !b.hosting && !keyOpen && !b.secretRaw && shell > 0 && st.ok && st.pgid == shell &&
+		!st.icanon && !st.echo && b.model.CursorRowPrivate() && b.model.PromptAtLineStart()
 	kind := b.shellKind
 	b.mu.Unlock()
 	if !ok {
 		return
 	}
+	b.redraws.Add(1)
 	switch kind {
 	case shellint.Zsh:
 		_ = syscall.Kill(shell, syscall.SIGWINCH)

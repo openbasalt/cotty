@@ -39,3 +39,28 @@ func TestStatusLineKeyPendingAndHost(t *testing.T) {
 		t.Errorf("hosting not shown: %q", line)
 	}
 }
+
+// Private mode and the agent scope at once: every segment shows, the
+// history warning of private mode and the scope's own text.
+func TestStatusLinePrivateWithScope(t *testing.T) {
+	now := time.Now()
+	ui := uiState{session: "w", now: now}
+	st := proto.Status{State: proto.State{Private: true, Shared: true, Agents: 2, Assurance: proto.AssuranceConfined}, HostsAgent: true}
+	line := renderStatus(statusSegments(st, ui), 200)
+	for _, want := range []string{"PRIVATE: screen hidden, history not covered", "runs an agent: hidden from agents"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("private while hosting: %q missing in %q", want, line)
+		}
+	}
+	st = proto.Status{State: proto.State{Private: true, Shared: true, Agents: 2, Assurance: proto.AssuranceConfined},
+		HistoryCovered: true, KeyPending: "C-x", AgentText: "make", AgentActiveAt: now.UTC().Format(time.RFC3339Nano), AgentLabel: "claude 4242"}
+	line = renderStatus(statusSegments(st, ui), 200)
+	for _, want := range []string{" PRIVATE ", "C-x pending (^C)", "agent claude 4242> make"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("private with a pending key: %q missing in %q", want, line)
+		}
+	}
+	if strings.Contains(line, "not covered") {
+		t.Errorf("covered history warned about: %q", line)
+	}
+}

@@ -59,7 +59,10 @@
   and what the terminal shows meanwhile reads `[private]` afterwards. An
   agent could read the session it ran in (its own conversation and
   permission prompts) and type into it, and other agents could type into
-  an agent CLI's input box.
+  an agent CLI's input box. It is not private mode: the shell
+  integration's private state does not change, so your commands around
+  the agent stay in the history, and the prompt drawn when the agent
+  exited is drawn again at an empty prompt, as after private mode.
 - `cotty agent --session NAME` (repeatable) and `--all-sessions`: the
   sessions a confined agent may use. Without them the agent reaches no
   session (breaking: add `--session` to existing `cotty agent` command

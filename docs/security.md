@@ -491,6 +491,16 @@ name (`claude 4242`) is the command `cotty agent` ran and its init
 stage's pid, a weak agent's is its parent process's name, which it
 chooses.
 
+Rule 1 hides rows the way private mode does but leaves the shell
+integration's private state alone (Private mode and shell history above):
+the person's own commands around the agent are not private and stay in
+the history. When the session stops hosting, the prompt row drawn while
+the agent ran is redrawn under the same conditions as after private mode
+(the shell's line editor waits with an empty line, the prompt began at
+the start of a row, no key sequence open, no private mode, no agent on
+the terminal). Unit tests `TestHostingKeepsPrivateState`,
+`TestRedrawAfterHosting`.
+
 ### Matrix rows
 
 `tests/attacks/broker.sh`, section "agent scope", with a real confined
@@ -579,6 +589,16 @@ VM) `TestPendingKeyNotEaten`, and `TestHoldReleaseImmediateType`
 (hold, refused type, request, resize, release, type at once, five
 rounds). Not followed: vi mode (command mode after Esc lasts until the
 person types i or a) and custom bindings that make other keys prefixes.
+
+The line editor signal `term_run` waits for (`shell.line_editor`, read
+from the PTY's termios and the foreground group) stays true while a
+sequence is open: the shell is at its line editor, in the middle of a
+key. `agent_may_type` is false then, and `term_run` gets `key_pending`
+before it types anything, so it neither types into the sequence nor
+reports a command as done (`TestLineEditorWithKeyPending`,
+`TestRunKeyPending`). The prompt redraw after private mode is asked for
+only when the last input ended with an Enter, which closes every
+sequence (`TestEnterClosesKeySeq`).
 
 ## Where secrets live in memory
 

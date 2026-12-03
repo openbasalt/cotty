@@ -301,9 +301,17 @@ func (b *Broker) setHosting(on bool, why string) {
 	}
 	b.auditLocked(audit.Record{Event: audit.AgentHost, Data: map[string]any{"on": on, "why": why}})
 	b.bumpLocked()
+	redraw := !on && b.shellint
 	b.mu.Unlock()
 	for _, c := range agents {
 		c.close()
+	}
+	if redraw {
+		// The prompt the shell drew when the agent exited reads [private]
+		// like the rest of what the terminal showed meanwhile; at an empty
+		// prompt the shell draws it again as public output, as after
+		// private mode (redrawAfterPrivate).
+		go b.redrawAfterPrivate()
 	}
 }
 
