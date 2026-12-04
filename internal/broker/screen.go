@@ -856,9 +856,16 @@ func (m *Model) textBetween(from, to [2]int) string {
 			return privateText
 		}
 	}
+	// Mark C is printed after the Enter, at the start of the row below the
+	// command line: that row is not part of the command.
+	last := end
+	if to[1] == 0 && end > from[0] {
+		last = end - 1
+	}
 	var parts []string
 	for y := from[0]; y <= end; y++ {
 		t, _ := m.rowText(y)
+		w := ansi.StringWidth(t)
 		r := []rune(t)
 		if y == from[0] {
 			// Columns map to runes only for single-width text; good enough
@@ -868,6 +875,13 @@ func (m *Model) textBetween(from, to [2]int) string {
 			} else {
 				r = nil
 			}
+		}
+		if y < last && w == m.cols-1 {
+			// The line editor wrapped the command here with a space in the
+			// last column (issue #22): the row text lost it to the trim.
+			// x/vt does not record soft wraps (docs/vt.md), so a row of the
+			// command that is one column short of full counts as wrapped.
+			r = append(r, ' ')
 		}
 		parts = append(parts, string(r))
 	}

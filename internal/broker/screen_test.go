@@ -185,3 +185,33 @@ func TestSecretInputHidesMarks(t *testing.T) {
 		t.Fatal("still private")
 	}
 }
+
+// TestLastCommandWrapAtSpace (issue #22): a command the line editor
+// wrapped with a space in the last column keeps that space in
+// last_command.
+func TestLastCommandWrapAtSpace(t *testing.T) {
+	for name, tc := range map[string]struct {
+		typed, want string
+	}{
+		// "$ " + "echo 12 ok2": the space after 12 lands in column 10.
+		"space at the wrap":  {"echo 12 ok2", "echo 12 ok2"},
+		"letter at the wrap": {"echo 1234 ok2", "echo 1234 ok2"},
+		"no wrap":            {"echo ok", "echo ok"},
+		"two wraps":          {"echo 12 abcde xy ok", "echo 12 abcde xy ok"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := NewModel(6, 10, nil)
+			defer m.Close()
+			// What readline prints: the text, wrapped by the terminal at
+			// column 10, then CR LF on Enter and the C mark.
+			out := "\x1b]133;A\x07$ \x1b]133;B\x07" + tc.typed + "\r\n\x1b]133;C\x07"
+			if err := m.Write([]byte(out)); err != nil {
+				t.Fatal(err)
+			}
+			_, _, last, _, _ := m.ShellState()
+			if last != tc.want {
+				t.Errorf("last_command %q, want %q", last, tc.want)
+			}
+		})
+	}
+}
