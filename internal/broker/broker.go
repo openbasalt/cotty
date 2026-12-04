@@ -1637,8 +1637,14 @@ func (b *Broker) notifier() {
 		state := b.stateLocked()
 		seq := b.agentSeq
 		conns := make([]*conn, 0, len(b.conns))
+		watchers := false
 		for c := range b.conns {
 			conns = append(conns, c)
+			watchers = watchers || c.watching.Load()
+		}
+		var infoJSON []byte
+		if watchers {
+			infoJSON, _ = json.Marshal(b.infoLocked(true))
 		}
 		b.mu.Unlock()
 		stateJSON, _ := json.Marshal(state)
@@ -1646,6 +1652,18 @@ func (b *Broker) notifier() {
 			switch {
 			case c.role == proto.RolePerson:
 				c.sendEvent(proto.EventStatus, status)
+			case c.role == proto.RoleInfo && c.watching.Load():
+				// The session manager: an event only when the info changed
+				// (no output, no keystroke moves it).
+				c.mu.Lock()
+				send := !bytes.Equal(c.lastState, infoJSON)
+				if send {
+					c.lastState = infoJSON
+				}
+				c.mu.Unlock()
+				if send {
+					c.sendEvent(proto.EventInfo, json.RawMessage(infoJSON))
+				}
 			case c.role == proto.RoleAgent:
 				c.mu.Lock()
 				sendState := c.events[proto.EventState] && !bytes.Equal(c.lastState, stateJSON)

@@ -142,7 +142,9 @@ Roles:
 - `control`: a person connection without the stream, for one-shot
   commands (`cotty share`, `cotty kill`). Same classification and admission
   as `person`.
-- `info`: one `info` request, then the broker closes. Granted to peers
+- `info`: one `info` request, then the broker closes; a peer classified
+  as a person may instead ask for `watch` first and keep the connection
+  (the session manager, `cotty tui`). Granted to peers
   classified as person, or to any peer when the session is shared; a peer
   that is not a person gets the same `agent_host` and `not_bound` answers
   as for the agent role, so an agent lists only what it may use. An info
@@ -162,6 +164,8 @@ Hello result:
  "broker_pid": 4242, "policy": "auto", "shared": true}
 ```
 
+An `info` result carries `person` (true when the broker classified the
+peer as a person: it gets the person's view of `info` and may `watch`).
 Person and control results also carry `admission` (`creator`, `code`,
 `code+approval` or `insecure`) and, after `creator`, `code` or
 `code+approval`, `server_proof` (section 7). The attach client refuses a
@@ -186,6 +190,32 @@ connections, left out at zero; docs/broker.md, Status line and hotkeys),
 `rows`, `cols`,
 `assurance` and `assurance_reason` (as in the state object; an older
 broker leaves both out). `cotty ls` shows them in its ASSURANCE column.
+`require_confined` (left out when false). To persons, control
+connections and info connections of a person peer only, left out when
+empty: `hosts_agent` (the session's terminal runs an agent) and
+`attention`, what waits for the person, without terminal content:
+
+```json
+{"secret_prompt": {"pid": 812, "name": "sudo", "exe": "/usr/bin/sudo", "trust": "system", "agent_started": true},
+ "keyboard_request": true, "confirmation": true, "attach_requests": 1}
+```
+
+`secret_prompt` is the program at a lit secret prompt (as
+`secret_program`), `keyboard_request` an agent asked for the keyboard,
+`confirmation` an agent line waits for the person's answer (the line is
+not given), `attach_requests` how many person attach requests wait.
+
+### watch (the info role, person peers)
+
+The session manager's live feed. Allowed only on an info connection of
+a peer the broker classifies as a person (anything else: `forbidden`).
+The connection then stays open: `info` may be called again, and the
+broker sends an `info` event (`{"event": "info", "data": INFO}`, the
+person's view) whenever the info result changed, debounced like the
+other events; output and keystrokes do not move it. The watcher does not
+count as a person attached. Send `watch` before `info`: an info
+connection that does not watch is closed after its `info` answer.
+Result: `{}`.
 
 ### state (a p)
 
