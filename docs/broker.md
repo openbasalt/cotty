@@ -6,6 +6,8 @@ How a session behaves for the person. The wire contract is
 ## Commands
 
 ```
+cotty                 (on a terminal; same as cotty tui)
+cotty tui
 cotty new [--name N] [--ai] [--require-confined] [--policy confirm] [-d] [-- shell argv]
 cotty attach [session]
 cotty ls
@@ -48,6 +50,66 @@ confined agent carries a binding the broker can trust (`cotty agent
 --session`, A session that runs an agent below), so in such a session
 every agent admitted is limited to the sessions it was started for.
 Without it a weak agent reaches every shared session.
+
+## The session manager
+
+`cotty tui`, or `cotty` alone on a terminal, lists the sessions and acts
+on them. Without a terminal `cotty` prints the usage as before; inside
+`cotty agent` the manager does not start.
+
+Each session shows its name, age, size, people attached, agents
+(connected, and `+Ni` for agents `cotty agent --session` started that
+are not connected now), shared or hidden (`conf` when only confined
+agents are accepted), policy, assurance (with the reason when weak) and
+what needs you: a lit secret prompt (`LOCK sudo`, with the lock colour
+and whether an agent started the program in the details), a person
+asking to attach, an agent line waiting for your answer, an agent asking
+for the keyboard. Sessions that need you are marked `!` and listed
+first. The list follows the brokers live (they push a change; nothing
+is polled while nothing changes), sessions that start or end appear and
+go at once, and the selected session's details are under the list.
+
+Every action has a plain letter, since phone keyboards send Escape and
+Ctrl combinations poorly:
+
+| Key | Action |
+| --- | --- |
+| `j` `k` (or Down, Up), `1` to `9` | select a session |
+| `a` or Enter | attach; `^] d` in the session detaches back to the list |
+| `n` | new session: a name (empty takes the next free number), then `a` shared with agents, `p` policy auto or confirm, `r` confined agents only, `d` start detached; `y` or Enter starts it |
+| `e` | end the session (asks first; with a person attached, the reattach code) |
+| `s` | share the session with agents, or hide it (asks for the reattach code) |
+| `c` | where to find the reattach code (shown at detach, and with `^] c` in an attached client) |
+| `g` | show the command that starts an agent bound to the session, `cotty agent --session NAME -- `, and copy it where the terminal lets a program set the clipboard (OSC 52) |
+| `r` | look for sessions again |
+| `?` | the keys |
+| `q` | quit |
+
+In a text field Backspace on an empty field leaves it, and in a question
+`n` answers no, so Escape is never needed (it works too). From 100
+columns each session takes one row with every column; from 60 the
+columns are short (`P` people, `SH` shared, `POL` policy, `ASSUR` level)
+and the details below the list say the rest; under 60 each session
+takes two rows. The screen follows a resize at once.
+
+Attach, new, end and share leave the manager's screen and run `cotty
+attach`, `cotty new`, `cotty kill` and `cotty share` on the terminal,
+from the manager's own binary: the reattach code is asked for the same
+way (echo off), and with a person attached that person approves. After
+an attach or a new session the manager waits for a key, so the
+reattach code printed at detach (or by `new -d`) can be noted, then the
+list comes back; the result of `e` and `s` shows in the list. The
+manager never holds a code: the broker gives it only to the client that
+detaches and to an attached client (`^] c`), and `c` says so.
+
+Run in a session's own terminal (a person who typed `cotty` at its
+prompt, or an agent), the manager is read only: the brokers do not
+count a process of a session as a person, so it shows what they tell an
+agent (shared sessions only, nothing that waits for you) and offers no
+action but `g`. It does not make the session an agent host.
+
+Its broker operations and the role each needs are in
+docs/security.md, The session manager.
 
 ## Confirm policy
 
@@ -120,6 +182,17 @@ may write (its project), whatever the working directory is; `cotty agent`
 refuses `~/.local/state/cotty` and `~/.config/cotty` (and their parents) as
 a project or extra path. A shell startup file that sets `HISTFILE` itself
 wins; keep it outside your projects.
+
+The history ends with the session. When the session ends (`cotty kill`,
+or its shell exits), the broker removes
+`history` from that directory once the shell has exited, while it still
+holds the session name's lock, so a new session with the same name
+starts with an empty history. Kept, a new session of an old name would
+offer the earlier session's commands to Up, `!!` and `history`, for you
+and for every agent of the new session, including lines typed under an
+older cotty that did not keep private mode lines out of the history.
+A history you want across sessions belongs in a `HISTFILE` your startup
+file sets.
 
 ## Shell integration
 
@@ -535,6 +608,13 @@ prompt the shell drew when the agent exited is one of the hidden rows;
 when the shell waits there with an empty line, the integrated shell is
 asked to draw it again, as when private mode ends, so the command you
 type next on that row is readable to agents.
+
+A process of the session that only asks about it (the `info` role:
+`cotty ls`, `cotty doctor` or the session manager typed at its prompt)
+is not an agent: its connection is refused with `agent_host`, and the
+session stays reachable for the agents it is shared with (issue #23).
+`cotty ls` run inside a session therefore lists that session without
+details.
 
 An agent CLI you start without `cotty agent` is seen only through its
 `cotty mcp` or its own connection to the session it runs in; it can

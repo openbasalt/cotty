@@ -42,7 +42,7 @@ func runLs(args []string) int {
 				_ = os.Remove(p.Meta)
 				continue
 			}
-			fmt.Fprintf(tw, "%s\t(%v)\n", n, err)
+			fmt.Fprintf(tw, "%s\t(%s)\n", n, lsRefusal(err))
 			continue
 		}
 		created := info.Created
@@ -54,6 +54,21 @@ func runLs(args []string) int {
 	}
 	_ = tw.Flush()
 	return 0
+}
+
+// lsRefusal says why a session gives no details to this process. From
+// inside a session the broker answers like it answers agents: the session
+// this runs in, and sessions not shared with agents, are refused.
+func lsRefusal(err error) string {
+	switch proto.ErrorCode(err) {
+	case proto.ErrAgentHost:
+		return "no details: asked from inside this session, or it runs an agent"
+	case proto.ErrNotShared:
+		return "no details: not shared, and this terminal is not a person's"
+	case proto.ErrNotBound:
+		return "no details: not bound to this agent"
+	}
+	return err.Error()
 }
 
 // agentsText is the AGENTS column: the agents connected and those bound

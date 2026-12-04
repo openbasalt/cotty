@@ -135,6 +135,13 @@ cotty new --ai --name work                 # a shared session, you are attached
 cotty agent --session work -- claude       # in another terminal: the agent, confined
 ```
 
+`cotty` alone, on a terminal, opens the session manager: every session
+with what waits for you (a lit secret prompt, an agent asking for the
+keyboard or waiting for your answer, a person asking to attach) listed
+first, and plain letter keys to attach, start, end, share or hide a
+session and to copy the `cotty agent --session NAME` command; it works
+down to 40 columns (docs/broker.md, The session manager).
+
 `--session` names the sessions the agent may use (repeat it for more, or
 `--all-sessions`); without it the agent reaches no session. A session
 whose terminal runs an agent (you started `cotty agent` or an agent CLI

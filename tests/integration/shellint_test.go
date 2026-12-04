@@ -265,13 +265,29 @@ func privateHistory(t *testing.T, shell string, files map[string]string, listCmd
 			t.Errorf("public command %s missing from the history the agent read", s)
 		}
 	}
-	// The shell writes its history file at exit (bash also at every
-	// prompt here, through history -a).
-	p.typ("exit\r")
-	p.waitExit(10 * time.Second)
+	// The history file while the session runs, after the shell wrote its
+	// list to it: the session's history file is removed when the session
+	// ends (docs/broker.md, The session's shell).
+	flush := "history -a"
+	if strings.HasSuffix(shell, "zsh") {
+		flush = "fc -AI"
+	}
+	p.run(flush+"; echo flushed-$((6*7))", "flushed-42")
 	data, err := os.ReadFile(sessionHistFile(name))
 	if err != nil {
 		t.Fatalf("history file: %v", err)
+	}
+	p.typ("exit\r")
+	p.waitExit(10 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(sessionHistFile(name)); err != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err := os.Stat(sessionHistFile(name)); err == nil {
+		t.Errorf("the history file outlived the session")
 	}
 	for _, s := range []string{secret, secret2} {
 		if strings.Contains(string(data), s) {

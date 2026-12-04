@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/openbasalt/cotty/internal/proto"
 )
 
@@ -425,7 +427,7 @@ func (s *Server) termRun(ctx context.Context, a runArgs) result {
 	if err := ac.cl.Call(ctx, "screen", nil, &sc0); err != nil {
 		return fail(err)
 	}
-	start := runStart{cursor: sc0.CursorSince, row: sc0.Cursor.Row}
+	start := runStart{cursor: sc0.CursorSince, row: sc0.Cursor.Row, rows: commandRows(sc0.Cursor.Col, sc0.Cols, cmd)}
 	if start.row >= 0 && start.row < len(sc0.Rows) {
 		start.prompt = strings.TrimRight(sc0.Rows[start.row], " ")
 	}
@@ -634,6 +636,33 @@ type runStart struct {
 	cursor int64  // since cursor
 	row    int    // cursor row (the prompt line)
 	prompt string // the prompt line's text before typing
+	rows   int    // rows the typed command takes on screen (commandRows)
+}
+
+// commandRows is how many screen rows a command typed at column col of a
+// terminal cols wide takes once the line editor echoed it (issue #22: on
+// a narrow terminal the wrapped part of the command is not output). The
+// wrap flags of screen reads miss a row that wrapped with a space in its
+// last column, so the count comes from the typed text.
+func commandRows(col, cols int, cmd string) int {
+	if cols <= 0 || col < 0 {
+		return 1
+	}
+	w := col + ansi.StringWidth(cmd)
+	return max(1, (w+cols-1)/cols)
+}
+
+// outputFrom is the index in all (committed lines, then the screen) of
+// the first row after the command line that starts at start.row: past the
+// rows the command took and past every row marked as wrapped into the
+// next.
+func outputFrom(wrapped []bool, n int, start runStart) int {
+	from := start.row
+	for from < len(wrapped) && from < n-1 && wrapped[from] {
+		from++
+	}
+	from++
+	return max(from, start.row+max(start.rows, 1))
 }
 
 // collect returns the output of a command typed at start: the lines
@@ -666,11 +695,7 @@ func (s *Server) collect(ctx context.Context, ac *agentConn, start runStart, max
 	aligned := !sn.Truncated && sn.First == start.cursor && start.row < len(all) &&
 		start.prompt != "" && strings.HasPrefix(strings.TrimRight(all[start.row], " "), start.prompt)
 	if aligned {
-		from = start.row
-		for from < len(wrapped) && from < len(all)-1 && wrapped[from] {
-			from++
-		}
-		from++
+		from = outputFrom(wrapped, len(all), start)
 	}
 	out := trimBlank(all[min(from, len(all)):])
 	if dropPrompt && len(out) > 0 && start.prompt != "" && strings.TrimRight(out[len(out)-1], " ") == start.prompt {

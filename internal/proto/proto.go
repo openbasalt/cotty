@@ -252,6 +252,9 @@ const (
 	EventStatus        = "status"
 	EventAttachRequest = "attach_request"
 	EventEnded         = "ended"
+	// EventInfo carries the info result to a watch connection (info role,
+	// person peers) whenever it changed.
+	EventInfo = "info"
 )
 
 // Hello is the hello request's args.
@@ -290,6 +293,9 @@ type HelloResult struct {
 	// ServerProof is the broker's proof that it knows the secret the
 	// client proved (creator and code admission only).
 	ServerProof string `json:"server_proof,omitempty"`
+	// Person, on an info hello: the broker classified the peer as a
+	// person (it gets the person's view of info and may watch).
+	Person bool `json:"person,omitempty"`
 }
 
 // Info is the info result.
@@ -314,6 +320,32 @@ type Info struct {
 	// from an older broker.
 	Assurance       string `json:"assurance,omitempty"`
 	AssuranceReason string `json:"assurance_reason,omitempty"`
+	// RequireConfined: agents with assurance weak are refused.
+	RequireConfined bool `json:"require_confined,omitempty"`
+	// HostsAgent: the session's terminal runs an agent (it is out of
+	// every agent's reach meanwhile). Persons and control only.
+	HostsAgent bool `json:"hosts_agent,omitempty"`
+	// Attention is what waits for the person, without content: given to
+	// persons and control connections only, nil when nothing waits.
+	Attention *Attention `json:"attention,omitempty"`
+}
+
+// Attention is what in a session waits for the person, as the info op
+// and the watch events tell it to a process the broker classifies as a
+// person (the session manager). It carries no terminal content: program
+// names and flags only, which a process of the user can also read in
+// /proc, and broker state that says only that something waits.
+type Attention struct {
+	// SecretPrompt is the program reading at a lit secret prompt (name,
+	// trust for the lock colour, agent_started).
+	SecretPrompt *Program `json:"secret_prompt,omitempty"`
+	// KeyboardRequest: an agent asked for the keyboard.
+	KeyboardRequest bool `json:"keyboard_request,omitempty"`
+	// Confirmation: an agent line waits for the person's answer under the
+	// confirm policy (the line itself is not given).
+	Confirmation bool `json:"confirmation,omitempty"`
+	// AttachRequests counts person attach requests waiting for approval.
+	AttachRequests int `json:"attach_requests,omitempty"`
 }
 
 // Program describes the foreground process of the session.

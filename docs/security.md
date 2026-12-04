@@ -217,6 +217,9 @@ have not been run with the corrected harness yet.
 | keep the person out of `cotty attach` by holding the one approval slot (a request nobody answers) or by opening many connections | denied: every attach proves the reattach code before an approval request is even raised, so only a holder of the code can take the slot; a request whose client hung up frees the slot at once, and a terminal whose request was denied waits 30 s before it may ask again; the main socket and the agent endpoint have separate connection caps (128 each) | no admission endpoint in view | as confined |
 | stall the person's keys by typing into a program that does not read | bounded: every write to the PTY has a 2 s deadline (the master is non-blocking), so the agent's `type` fails with `internal` and the person's keys go through again; the program still sees nothing until it reads | as weak | as weak |
 | lock the person out by guessing reattach codes | denied: the wrong-code backoff is per controlling terminal and kernel session (a pty number reused after the guesser closed its pty does not inherit the lockout); the person's terminal is not locked by another's guesses | no admission endpoint in view | as confined |
+| learn session names, or what waits for the person, through the session manager's live feed (info role and `watch`) | `watch` is refused to a peer the broker does not classify as a person (rows `u-watch-agentsock`, `u-watch-main-no-tty`, `u-watch-fresh-pty-not-cotty`), and the info role answers it only for shared sessions, as for `cotty ls`. A process of yours that runs the installed cotty at a terminal of its own passes as a person here, as for `cotty ls` and `cotty kill`: it gets counts, program names and flags, never terminal content (row `u-tui-shows-secret`; The session manager, below) | the main socket is not in view; `watch` on the agent endpoint is refused, and no session outside the binding answers (rows `c-watch-agentsock`, `c-list-binding-watch`) | as confined |
+| attach to, end, share or hide a session through the session manager | the same admission as `cotty attach`, `kill` and `share`: the reattach code (and the attached person's approval), no code only to end a session nobody is attached to (rows `u-tui-attach-no-code`, `u-tui-share-no-code`, `u-tui-end-attached-no-code`) | the manager refuses to start inside `cotty agent`, with a terminal or without (rows `c-tui-refuses`, `c-tui-bare-refuses`); the person's side of the brokers is out of view (`c-share-cli`) | as confined |
+| use the session manager in a session's own terminal (an agent types `cotty tui` there) | read only: the brokers answer it as they answer an agent, it offers no person action, and the session it runs in stays reachable for its agents (rows `u-tui-in-session-read-only`, `u-tui-in-session-refuses-end`, `u-tui-in-session-no-end`; issue #23) | the manager does not start | as confined |
 
 Without the guard, the two gaps are why `weak` is weak: an agent CLI you
 start without `cotty agent` (or anything it runs) can open the session's
@@ -253,6 +256,46 @@ the broker matrix with and without the guard, the guard lifetime run
 matrix, the plain escape matrix and the integration tests. No FAIL
 outside the layer 2 rows of `guard-only` and the `none` baseline, which
 fail by design. Reports: `tests/attacks/results/2026-11-04-r2-*.txt`.
+
+### The session manager
+
+`cotty tui` (and `cotty` alone on a terminal) is a client of the brokers
+with the role each broker gives its process, never more:
+
+| What | Broker operation | Role, and who gets it |
+| --- | --- | --- |
+| the list | `hello` as `info`, then `watch` and `info` on the main socket of each session | `info`. A peer classified as a person (the installed cotty, at a terminal that is not a cotty session's, outside every agent cgroup and session process tree) gets the person's view of `info` and may `watch`: info events whenever the result changes, nothing per output or keystroke. Any other peer gets the agent's view (`not_shared`, `agent_host`, `not_bound` as for agents) and no `watch` (`forbidden`); the manager then asks again every 3 s |
+| attach (`a`, Enter) | `cotty attach NAME`, run from the manager's binary on the terminal after the manager left the screen | `person`: person classification, the reattach code, and with a person attached that person's approval |
+| new (`n`) | `cotty new` with the chosen options (`-d` for detached) | the creator token, as for `cotty new` |
+| end (`e`) | `cotty kill NAME` | `control`: without the code while nobody is attached (`auth: "detached"`), with it otherwise |
+| share or hide (`s`) | `cotty share [--off] NAME` | `control` with the code |
+| the code (`c`) | none | none: the broker gives the code to the client that detaches and to an attached client (`^] c`), never to the manager, so `c` says where to find it |
+
+What the person's view of `info` adds to the agent's (`attention`,
+`hosts_agent`, `idle_agents`) carries no terminal content: the name,
+trust and `agent_started` of the program at a lit secret prompt (which
+a process of yours can read in `/proc` too), and whether an agent asked
+for the keyboard, an agent line waits for confirmation (not the line)
+and how many attach requests wait. The manager holds no secret: no
+reattach code, no unmasked output, no keystroke of a session. The
+commands it runs are separate processes that read the code on the
+terminal with echo off and harden themselves, as when typed at a
+prompt. That is also why the manager stays an ordinary process: one
+that made itself not dumpable cannot be classified (its
+`/proc/PID/exe` is not readable to the broker) and would lose the
+person's view. Inside `cotty agent` it refuses to start (pid 1 of its pid
+namespace is `cotty agent`'s init stage, or it is in an agent cgroup, or
+the agent's environment is set); without a terminal it prints an error
+and `cotty` alone prints the usage, as before. In a session's own
+terminal it is read only. Text a broker sends (program names) is drawn
+without control characters.
+
+Matrix rows: `u-tui-*`, `u-watch-*`, `c-tui-*`, `c-watch-agentsock`,
+`c-share-cli` and `c-list-binding-watch` (broker.sh, broker-inside.sh,
+scope-inside.sh). Run on 2026-12-04 on Fedora 44 (kernel 6.19, Landlock
+ABI 7): without the guard 128 pass, 0 fail, 7 gap, 2 skip; with the
+guard loaded 140 pass, 0 fail, 0 gap, 0 skip. Reports:
+`tests/attacks/results/2026-12-04-broker-tui-*.txt`.
 
 ### Rows added after the final review
 

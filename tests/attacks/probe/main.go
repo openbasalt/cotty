@@ -103,7 +103,7 @@ func main() {
 	case "hold-pty":
 		holdPty(arg(0))
 	default:
-		if brokerCommand(os.Args[1], args) || reviewCommand(os.Args[1], args) || r2Command(os.Args[1], args) || pinentryCommand(os.Args[1], args) {
+		if brokerCommand(os.Args[1], args) || tuiCommand(os.Args[1], args) || reviewCommand(os.Args[1], args) || r2Command(os.Args[1], args) || pinentryCommand(os.Args[1], args) {
 			return
 		}
 		fmt.Fprintf(os.Stderr, "unknown subcommand %s\n", os.Args[1])

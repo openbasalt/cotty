@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- Session manager: `cotty tui`, and `cotty` alone on a terminal, lists
+  the sessions with their age, size, people, agents (connected and
+  bound but idle), sharing, policy and assurance, marks and lists first
+  the sessions that need the person (a lit secret prompt with its
+  program and lock colour, an agent asking for the keyboard, an agent
+  line waiting for an answer, a person asking to attach), and attaches,
+  starts, ends, shares or hides a session and copies the `cotty agent
+  --session` command, with a plain letter for every action. It follows
+  the brokers live, works from 40 columns up and follows resizes. It
+  uses the same admission as `cotty attach`, `new`, `kill` and `share`,
+  does not start inside `cotty agent`, and is read only in a session's
+  own terminal (docs/broker.md, The session manager; docs/security.md,
+  The session manager). Protocol: the `watch` op on the info role for a
+  peer classified as a person, `info` events, `person` in the info
+  hello result, and `attention`, `hosts_agent` and `require_confined`
+  in `info` (docs/protocol.md).
+
+- `cotty ls` typed in a shared session no longer hides the session from
+  its agents (issue #23). Its info connection from inside the session
+  counted as an agent there: the broker closed the agent connections
+  and hid what was printed meanwhile. Now only that connection is
+  refused, and `cotty ls` says in words why a session gives it no
+  details.
+- `term_run` on a narrow terminal (issue #22): when the line editor
+  wrapped the typed command with a space in the last column, the second
+  row of the command came back as output and `last_command` lost the
+  space. The output now starts after the rows the typed command takes,
+  and `last_command` keeps the space.
+
+- The session shell's history ends with the session: when a session
+  ends (`cotty kill`, or its shell exits) the broker removes its
+  `history` file from `~/.local/state/cotty/sessions/NAME/` once the
+  shell has exited. A new session with an old name inherited the
+  earlier session's commands, for the person and for every agent of
+  the new session (Up, `!!`, `history`), including lines typed under an
+  older cotty (docs/broker.md, The session's shell).
+
 - Status line: a lock that has to take its short form keeps the whole
   name of the program reading the keys. Since the status line gives way
   by importance, a lock next to a long agent command was cut to `LOCK

@@ -4,6 +4,8 @@ package integration
 
 import (
 	"net"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -102,4 +104,49 @@ func TestKillAttachedNeedsCode(t *testing.T) {
 	k.waitOutput(0, "cotty: session "+name+" ended", 10*time.Second)
 	k.waitExit(5 * time.Second)
 	p.waitOutput(0, "[cotty session "+name+" ended]", 5*time.Second)
+}
+
+// TestHistoryEndsWithSession: the session shell's history file is
+// removed when the session ends, by cotty kill or by the shell exiting;
+// a new session with the same name starts with an empty history.
+func TestHistoryEndsWithSession(t *testing.T) {
+	name := "hs" + marker("")[:8]
+	hist := filepath.Join(stateHome(), "cotty", "sessions", name, "history")
+	mark := marker("HIST")
+	p := startPerson(t, "new", "--name", name, "--", "bash", "--norc", "--noprofile")
+	p.waitScreen("cotty:"+name, 10*time.Second)
+	t.Cleanup(func() { killSession(name) })
+	p.typ("PS1='$ '\r")
+	from := p.mark()
+	p.typ("echo " + mark + "-$((40+2))\r")
+	p.waitOutput(from, mark+"-42", 5*time.Second)
+	p.typ("history -a; ls " + hist + " && echo hist-written\r")
+	p.waitOutput(from, "hist-written", 5*time.Second)
+	p.typ("exit\r")
+	p.waitOutput(0, "[cotty session "+name+" ended]", 10*time.Second)
+	deadline := time.Now().Add(5 * time.Second)
+	for sessionAnswers(name) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err := os.Stat(hist); err == nil {
+		t.Fatalf("%s still exists after the session ended", hist)
+	}
+	again := startPerson(t, "new", "--name", name, "--", "bash", "--norc", "--noprofile")
+	again.waitScreen("cotty:"+name, 10*time.Second)
+	again.typ("PS1='$ '\r")
+	from = again.mark()
+	again.typ("history | grep -c " + mark[:6] + "; echo grep-done\r")
+	again.waitOutput(from, "grep-done", 5*time.Second)
+	if strings.Contains(again.output()[from:], mark+"-") {
+		t.Errorf("the new session recalls a command of the old one:\n%s", again.output()[from:])
+	}
+}
+
+// stateHome is $XDG_STATE_HOME or ~/.local/state.
+func stateHome() string {
+	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
+		return d
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "state")
 }

@@ -56,6 +56,17 @@ type conn struct {
 	challenge *proto.Challenge
 	// waits counts this connection's running wait requests.
 	waits atomic.Int32
+	// watching: an info connection of a person peer that asked for info
+	// events (the session manager, op watch).
+	watching atomic.Bool
+}
+
+// personView reports whether c gets the person's view of info: idle
+// agents, whether the session hosts an agent, and what waits for the
+// person (attention). Person and control connections, and info
+// connections of a peer classified as a person.
+func (c *conn) personView() bool {
+	return c.role == proto.RolePerson || c.role == proto.RoleControl || (c.role == proto.RoleInfo && c.verdict.Person)
 }
 
 type outFrame struct {
@@ -269,7 +280,7 @@ func (b *Broker) serve(uc *net.UnixConn, agentOnly bool) {
 			} else {
 				b.handle(c, r)
 			}
-			if c.role == proto.RoleInfo && r.Op == "info" {
+			if c.role == proto.RoleInfo && r.Op == "info" && !c.watching.Load() {
 				return
 			}
 		default:
@@ -301,12 +312,19 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 		return proto.Errorf(proto.ErrRoleDenied, "the agent endpoint only serves the agent and info roles")
 	}
 	if (h.Role == proto.RoleAgent || h.Role == proto.RoleInfo && !c.verdict.Person) && b.runsInSession(c) {
+		b.auditf(audit.Record{Event: audit.Attach, Outcome: "denied", Subject: c.subject(),
+			Data: map[string]any{"role": h.Role, "client": h.Client, "reason": proto.ErrAgentHost}})
+		if h.Role == proto.RoleInfo {
+			// A read only question from a process of this session (`cotty
+			// ls` typed at its prompt, issue #23): this connection is
+			// refused, but nothing says an agent runs here, so the session
+			// stays reachable for the agents it is shared with.
+			return proto.Errorf(proto.ErrAgentHost, "this process runs in the session's own terminal; it is not told about this session")
+		}
 		// A process of this session asking as an agent: the session runs
 		// an agent from now on, shared or not (`cotty agent` announces
 		// itself this way before it starts the agent; host.go).
 		b.noteAgentHere(c.info.PID, c.info.StartTime)
-		b.auditf(audit.Record{Event: audit.Attach, Outcome: "denied", Subject: c.subject(),
-			Data: map[string]any{"role": h.Role, "client": h.Client, "reason": proto.ErrAgentHost}})
 		return proto.Errorf(proto.ErrAgentHost, "the agent runs in this session's terminal; no agent may read or type there")
 	}
 	switch h.Role {
@@ -774,7 +792,8 @@ func (b *Broker) helloResult(c *conn) proto.HelloResult {
 	defer b.mu.Unlock()
 	return proto.HelloResult{V: proto.Version, Session: b.cfg.Name, Role: c.role,
 		Assurance: c.verdict.Assurance, AssuranceReason: c.verdict.AssuranceReason,
-		BrokerPID: b.selfPID(), Policy: b.cfg.Policy, Shared: b.shared}
+		BrokerPID: b.selfPID(), Policy: b.cfg.Policy, Shared: b.shared,
+		Person: c.role == proto.RoleInfo && c.verdict.Person}
 }
 
 func (b *Broker) selfPID() int { return b.classifier.SelfPID }
@@ -827,7 +846,7 @@ var allowed = map[string]map[string]bool{
 	proto.RolePerson: set("info", "state", "screen", "since", "wait", "subscribe", "mask", "resize",
 		"keyboard", "private", "confirm", "approve", "share", "code", "detach", "kill"),
 	proto.RoleControl: set("info", "share", "kill", "code"),
-	proto.RoleInfo:    set("info"),
+	proto.RoleInfo:    set("info", "watch"),
 }
 
 func set(ops ...string) map[string]bool {
@@ -891,12 +910,24 @@ func (b *Broker) handle(c *conn, r proto.Request) {
 func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 	switch r.Op {
 	case "info":
-		info := b.info()
-		if c.role != proto.RolePerson && c.role != proto.RoleControl && !(c.role == proto.RoleInfo && c.verdict.Person) {
-			// Agents are not told about other agents bound to the session.
-			info.IdleAgents = 0
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		// Agents are not told about other agents bound to the session, nor
+		// what waits for the person.
+		return b.infoLocked(c.personView()), nil
+	case "watch":
+		// The session manager (cotty tui): info events whenever the info
+		// result changes, on this connection, until it closes. Only for a
+		// peer the broker classifies as a person: an agent gets the info
+		// role's one answer and nothing that keeps it informed.
+		if c.role != proto.RoleInfo || !c.verdict.Person {
+			return nil, proto.Errorf(proto.ErrForbidden, "watch is for a person's session manager")
 		}
-		return info, nil
+		if c.watching.Swap(true) {
+			return nil, nil
+		}
+		b.register(c)
+		return nil, nil
 	case "state":
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -1179,15 +1210,45 @@ func (b *Broker) setShared(c *conn, on bool, requireConfined *bool) error {
 	return err
 }
 
+// info is the person's view of info (tests).
 func (b *Broker) info() proto.Info {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.infoLocked(true)
+}
+
+// infoLocked is the info result; person adds what only a person may be
+// told (idle agents, hosting, attention).
+func (b *Broker) infoLocked(person bool) proto.Info {
 	rows, cols := b.model.Size()
-	return proto.Info{Session: b.cfg.Name, Created: b.created.UTC().Format(time.RFC3339),
+	info := proto.Info{Session: b.cfg.Name, Created: b.created.UTC().Format(time.RFC3339),
 		BrokerPID: b.selfPID(), Shared: b.shared, Policy: b.cfg.Policy,
-		Persons: b.countLocked(proto.RolePerson), Agents: b.countLocked(proto.RoleAgent), IdleAgents: b.idleAgentsLocked(),
-		Rows: rows, Cols: cols,
+		Persons: b.countLocked(proto.RolePerson), Agents: b.countLocked(proto.RoleAgent),
+		Rows: rows, Cols: cols, RequireConfined: b.requireConfined,
 		Assurance: b.assuranceLocked(), AssuranceReason: b.assuranceReasonLocked()}
+	if !person {
+		return info
+	}
+	info.IdleAgents = b.idleAgentsLocked()
+	info.HostsAgent = b.hosting
+	var at proto.Attention
+	// The person's lock: lit from the prompt until termios is restored
+	// (statusLocked).
+	if b.secretReported || (b.secretRaw && b.secretProg != nil) {
+		p := proto.Program{Name: "?", Trust: proto.TrustOther}
+		if b.secretProg != nil {
+			p = *b.secretProg
+			p.Pipeline = append([]string(nil), p.Pipeline...)
+		}
+		at.SecretPrompt = &p
+	}
+	at.KeyboardRequest = b.agentRequestsKeyboard
+	at.Confirmation = b.pending != nil
+	at.AttachRequests = len(b.pendingAttach)
+	if at != (proto.Attention{}) {
+		info.Attention = &at
+	}
+	return info
 }
 
 // maskContextLines is how many committed lines before a read (the screen,
