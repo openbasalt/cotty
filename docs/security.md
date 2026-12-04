@@ -290,6 +290,13 @@ and `cotty` alone prints the usage, as before. In a session's own
 terminal it is read only. Text a broker sends (program names) is drawn
 without control characters.
 
+Matrix rows: `u-tui-*`, `u-watch-*`, `c-tui-*`, `c-watch-agentsock`,
+`c-share-cli` and `c-list-binding-watch` (broker.sh, broker-inside.sh,
+scope-inside.sh). Run on 2026-12-04 on Fedora 44 (kernel 6.19, Landlock
+ABI 7): without the guard 128 pass, 0 fail, 7 gap, 2 skip; with the
+guard loaded 140 pass, 0 fail, 0 gap, 0 skip. Reports:
+`tests/attacks/results/2026-12-04-broker-tui-*.txt`.
+
 ### Rows added after the final review
 
 The final review (2026-11-03) found weaknesses that the matrix did not
