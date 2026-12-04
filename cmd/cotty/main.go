@@ -10,6 +10,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+
+	"golang.org/x/term"
 )
 
 // command is one subcommand.
@@ -33,6 +35,7 @@ func register(c command) {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: cotty <command> [arguments]")
+	fmt.Fprintln(os.Stderr, "       cotty            (on a terminal: the session manager, as cotty tui)")
 	fmt.Fprintln(os.Stderr)
 	names := make([]string, 0, len(commands))
 	for n, c := range commands {
@@ -49,6 +52,11 @@ func usage() {
 
 func main() {
 	if len(os.Args) < 2 {
+		// On a terminal, cotty alone is the session manager; elsewhere
+		// (a pipe, a script, an agent's command) the usage as before.
+		if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
+			os.Exit(runTUI(nil))
+		}
 		usage()
 		os.Exit(2)
 	}

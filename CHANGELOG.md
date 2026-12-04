@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Session manager: `cotty tui`, and `cotty` alone on a terminal, lists
+  the sessions with their age, size, people, agents (connected and
+  bound but idle), sharing, policy and assurance, marks and lists first
+  the sessions that need the person (a lit secret prompt with its
+  program and lock colour, an agent asking for the keyboard, an agent
+  line waiting for an answer, a person asking to attach), and attaches,
+  starts, ends, shares or hides a session and copies the `cotty agent
+  --session` command, with a plain letter for every action. It follows
+  the brokers live, works from 40 columns up and follows resizes. It
+  uses the same admission as `cotty attach`, `new`, `kill` and `share`,
+  does not start inside `cotty agent`, and is read only in a session's
+  own terminal (docs/broker.md, The session manager; docs/security.md,
+  The session manager). Protocol: the `watch` op on the info role for a
+  peer classified as a person, `info` events, `person` in the info
+  hello result, and `attention`, `hosts_agent` and `require_confined`
+  in `info` (docs/protocol.md).
+
 - `cotty ls` typed in a shared session no longer hides the session from
   its agents (issue #23). Its info connection from inside the session
   counted as an agent there: the broker closed the agent connections
