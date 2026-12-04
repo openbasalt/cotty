@@ -536,6 +536,13 @@ when the shell waits there with an empty line, the integrated shell is
 asked to draw it again, as when private mode ends, so the command you
 type next on that row is readable to agents.
 
+A process of the session that only asks about it (the `info` role:
+`cotty ls`, `cotty doctor` or the session manager typed at its prompt)
+is not an agent: its connection is refused with `agent_host`, and the
+session stays reachable for the agents it is shared with (issue #23).
+`cotty ls` run inside a session therefore lists that session without
+details.
+
 An agent CLI you start without `cotty agent` is seen only through its
 `cotty mcp` or its own connection to the session it runs in; it can
 leave the session's process tree first (`setsid`, `systemd-run --user`),

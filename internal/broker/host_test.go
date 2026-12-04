@@ -379,3 +379,38 @@ func TestKeyPendingResetOnJob(t *testing.T) {
 		t.Error("pending key kept after the foreground job changed")
 	}
 }
+
+// TestInfoFromInsideKeepsSession (issue #23): `cotty ls` typed in a
+// shared session asks the session's broker with the info role. The
+// connection is refused (the process runs in the session's terminal), but
+// the session does not become an agent host: the agents it is shared with
+// keep their connections. An agent hello from inside still makes it one.
+func TestInfoFromInsideKeepsSession(t *testing.T) {
+	inside := peer.Info{PID: 340, SID: 310, TTYNr: sessTTY, StartTime: 1340, ChainPIDs: []int{320, 310, 300, 1}}
+	writeFakeProc(t, append(baseProcs(), fakeProc{pid: 340, ppid: 320, sid: 310, tty: sessTTY, argv: []string{"cotty", "ls"}}))
+	b := hostBroker(t)
+	b.mu.Lock()
+	b.shared = true
+	b.mu.Unlock()
+	c := agentConnFor(b, inside, peer.AgentID{Label: "cotty 340"}, proto.AssuranceWeak)
+	c.role = ""
+	if e := b.hello(c, 1, proto.Hello{V: proto.Version, Role: proto.RoleInfo, Client: "cotty-ls"}); e == nil || e.Code != proto.ErrAgentHost {
+		t.Fatalf("info from inside the session: want agent_host, got %v", e)
+	}
+	if b.hostCheck(0) {
+		t.Fatal("an info connection from inside the session made it an agent host")
+	}
+	outside := peer.Info{PID: 600, SID: 600, ChainPIDs: []int{599, 1}}
+	if e := b.agentScope(agentConnFor(b, outside, peer.AgentID{Label: "node 600"}, proto.AssuranceWeak)); e != nil {
+		t.Fatalf("an agent outside lost the session after cotty ls ran in it: %v", e)
+	}
+	// The same process asking as an agent is one: the session hosts it.
+	c2 := agentConnFor(b, inside, peer.AgentID{Label: "cotty 340"}, proto.AssuranceWeak)
+	c2.role = ""
+	if e := b.hello(c2, 2, proto.Hello{V: proto.Version, Role: proto.RoleAgent, Client: "probe"}); e == nil || e.Code != proto.ErrAgentHost {
+		t.Fatalf("agent from inside the session: want agent_host, got %v", e)
+	}
+	if !b.hostCheck(0) {
+		t.Fatal("an agent connection from inside the session did not make it a host")
+	}
+}

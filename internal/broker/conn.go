@@ -301,12 +301,19 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 		return proto.Errorf(proto.ErrRoleDenied, "the agent endpoint only serves the agent and info roles")
 	}
 	if (h.Role == proto.RoleAgent || h.Role == proto.RoleInfo && !c.verdict.Person) && b.runsInSession(c) {
+		b.auditf(audit.Record{Event: audit.Attach, Outcome: "denied", Subject: c.subject(),
+			Data: map[string]any{"role": h.Role, "client": h.Client, "reason": proto.ErrAgentHost}})
+		if h.Role == proto.RoleInfo {
+			// A read only question from a process of this session (`cotty
+			// ls` typed at its prompt, issue #23): this connection is
+			// refused, but nothing says an agent runs here, so the session
+			// stays reachable for the agents it is shared with.
+			return proto.Errorf(proto.ErrAgentHost, "this process runs in the session's own terminal; it is not told about this session")
+		}
 		// A process of this session asking as an agent: the session runs
 		// an agent from now on, shared or not (`cotty agent` announces
 		// itself this way before it starts the agent; host.go).
 		b.noteAgentHere(c.info.PID, c.info.StartTime)
-		b.auditf(audit.Record{Event: audit.Attach, Outcome: "denied", Subject: c.subject(),
-			Data: map[string]any{"role": h.Role, "client": h.Client, "reason": proto.ErrAgentHost}})
 		return proto.Errorf(proto.ErrAgentHost, "the agent runs in this session's terminal; no agent may read or type there")
 	}
 	switch h.Role {

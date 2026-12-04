@@ -145,7 +145,10 @@ Roles:
 - `info`: one `info` request, then the broker closes. Granted to peers
   classified as person, or to any peer when the session is shared; a peer
   that is not a person gets the same `agent_host` and `not_bound` answers
-  as for the agent role, so an agent lists only what it may use.
+  as for the agent role, so an agent lists only what it may use. An info
+  hello from a process of the session itself is refused with
+  `agent_host` but, unlike an agent hello, does not make the session an
+  agent host (`cotty ls` typed at its prompt).
 
 The broker never trusts the requested role. A peer that asks for `person`
 or `control` and is not classified as a person gets `role_denied` (with the
