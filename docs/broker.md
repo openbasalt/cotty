@@ -121,6 +121,17 @@ refuses `~/.local/state/cotty` and `~/.config/cotty` (and their parents) as
 a project or extra path. A shell startup file that sets `HISTFILE` itself
 wins; keep it outside your projects.
 
+The history ends with the session. When the session ends (`cotty kill`,
+or its shell exits), the broker removes
+`history` from that directory once the shell has exited, while it still
+holds the session name's lock, so a new session with the same name
+starts with an empty history. Kept, a new session of an old name would
+offer the earlier session's commands to Up, `!!` and `history`, for you
+and for every agent of the new session, including lines typed under an
+older cotty that did not keep private mode lines out of the history.
+A history you want across sessions belongs in a `HISTFILE` your startup
+file sets.
+
 ## Shell integration
 
 When the session's shell is bash or zsh, started as the session's default

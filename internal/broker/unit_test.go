@@ -279,3 +279,25 @@ func programNames(ps []*proto.Program) []string {
 	}
 	return out
 }
+
+// TestRemoveHistory: the session's history ends with the session; other
+// state (the shell integration scripts) stays.
+func TestRemoveHistory(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"history", "history.LOCK", "history.new", "private", "notes"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "shell"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	removeHistory(dir)
+	for n, want := range map[string]bool{"history": false, "history.LOCK": false, "history.new": false,
+		"private": true, "notes": true, "shell": true} {
+		_, err := os.Stat(filepath.Join(dir, n))
+		if (err == nil) != want {
+			t.Errorf("%s: exists %v, want %v", n, err == nil, want)
+		}
+	}
+}

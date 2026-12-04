@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The session shell's history ends with the session: when a session
+  ends (`cotty kill`, or its shell exits) the broker removes its
+  `history` file from `~/.local/state/cotty/sessions/NAME/` once the
+  shell has exited. A new session with an old name inherited the
+  earlier session's commands, for the person and for every agent of
+  the new session (Up, `!!`, `history`), including lines typed under an
+  older cotty (docs/broker.md, The session's shell).
+
 - Status line: a lock that has to take its short form keeps the whole
   name of the program reading the keys. Since the status line gives way
   by importance, a lock next to a long agent command was cut to `LOCK

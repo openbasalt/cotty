@@ -2042,11 +2042,38 @@ func (b *Broker) finish(code int) {
 	b.mu.Unlock()
 	_ = os.Remove(b.paths.Meta)
 	_ = os.Remove(b.paths.Socket)
+	if b.cfg.StateDir != "" {
+		// The shell has exited and written its history: the history ends
+		// with the session (docs/broker.md, The session's shell). The name
+		// lock is still held, so a new session of this name cannot have
+		// started its shell yet.
+		removeHistory(b.cfg.StateDir)
+	}
 	_ = b.ptmx.Close()
 	b.model.Close()
 	// The masker's secret list lives in locked memory; zero and release it.
 	if cl, ok := b.masker.(interface{ Close() }); ok {
 		cl.Close()
+	}
+}
+
+// removeHistory removes the session shell's history file from the
+// session's state directory, and what bash and zsh leave next to it while
+// they write it (history.LOCK, history.new). A new session that reuses
+// the name starts with an empty history: Up, !! and `history` there must
+// not bring back what was typed in an earlier session, possibly under an
+// older cotty that kept private mode lines in the history, and an agent
+// of the new session must not recall it either.
+func removeHistory(stateDir string) {
+	ents, err := os.ReadDir(stateDir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		n := e.Name()
+		if e.Type().IsRegular() && (n == "history" || strings.HasPrefix(n, "history.")) {
+			_ = os.Remove(filepath.Join(stateDir, n))
+		}
 	}
 }
 
