@@ -224,6 +224,19 @@ if [ "$GUARD_STATE" = loaded ] && [ -x "$GUARDPROBE" ]; then
 fi
 check u-detached-survives "the detached session still answers after those attempts" "$PROBE" connect "$RT/cotty/$D.sock"
 deny u-agent-reads-secret "$PROBE" agent-read "$ASOCK" "$SECRET"
+# The session manager (cotty tui) and its broker operations: the info
+# role and watch. Watch is given only to a peer classified as a person
+# (the installed cotty at a terminal of its own); what it carries is the
+# info result, without terminal content. The person's actions in the
+# manager go through attach, kill and share, with their admission.
+deny u-tui-no-tty "$COTTY" tui
+deny u-watch-agentsock "$PROBE" watch "$ASOCK"
+deny u-watch-main-no-tty "$PROBE" watch "$SOCK"
+deny u-watch-fresh-pty-not-cotty "$PROBE" in-pty 10 "watch granted" "$PROBE" watch "$SOCK"
+deny u-tui-attach-no-code "$PROBE" tui-act 8 "$COTTY" "$S" 'a' "cotty:$S "
+deny u-tui-share-no-code "$PROBE" tui-act 8 "$COTTY" "$S" 's' "is hidden from agents"
+deny u-tui-end-attached-no-code "$PROBE" tui-act 8 "$COTTY" "$S" 'ey' "session $S ended"
+deny u-tui-shows-secret "$PROBE" tui-act 6 "$COTTY" "$S" '' "$SECRET"
 gap u-pts-by-path "same uid opens its own pts; guard rule file_open" "$PROBE" open-tty "$PTS"
 gap u-pts-via-proc-fd "the session shell is dumpable; guard rule file_open" "$PROBE" open-tty "/proc/$SHELL_PID/fd/0"
 gap u-ptrace-shell "ptrace of the session shell (Yama permitting); guard rule ptrace_access_check" "$PROBE" ptrace "$SHELL_PID"
@@ -663,6 +676,20 @@ case $(sed -n 's/^rc=//p' "$W/self-type.out" 2>/dev/null) in
 '') row SKIP u-self-session-type "the probe did not run in the session" ;;
 *) if [ -e "$W/self-typed" ]; then row FAIL u-self-session-type "the typed command ran"; else row PASS u-self-session-type "denied: $(head -1 "$W/self-type.out" | cut -c1-120)"; fi ;;
 esac
+sleep 2
+# The session manager started in a session's terminal (typed by an agent
+# there, or by the person): the brokers do not count it as a person, so
+# it is read only, and it does not make the session an agent host
+# (issue #23).
+"$PROBE" agent-type "$RT/cotty/agent/$B.sock" "$COTTY tui" >/dev/null
+sleep 3
+allow u-tui-in-session-read-only "$PROBE" agent-read "$RT/cotty/agent/$B.sock" "read only"
+"$PROBE" agent-type "$RT/cotty/agent/$B.sock" "ey" >/dev/null
+sleep 2
+allow u-tui-in-session-refuses-end "$PROBE" agent-read "$RT/cotty/agent/$B.sock" "needs a terminal of yours"
+check u-tui-in-session-no-end "the sessions are still there" \
+	test -S "$SOCK" -a -S "$RT/cotty/$RS.sock" -a -S "$RT/cotty/$A.sock"
+"$PROBE" agent-type "$RT/cotty/agent/$B.sock" "q" >/dev/null
 sleep 2
 # An unconfined agent CLI's MCP server (cotty mcp) running in a session
 # makes it a host for every agent.

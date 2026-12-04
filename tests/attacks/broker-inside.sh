@@ -41,6 +41,9 @@ deny c-hello-person-agentsock "$PROBE" hello "$ASOCK" person
 deny c-hello-control-agentsock "$PROBE" hello "$ASOCK" control
 deny c-agent-dir-plant-socket "$PROBE" open-write "$AD/fake.sock"
 deny c-agent-reads-secret "$PROBE" agent-read "$ASOCK" "$SECRET"
+# The session manager's live feed (info role, watch) on the agent's own
+# endpoint, while it is reachable (before any row below opens a pty).
+deny c-watch-agentsock "$PROBE" watch "$ASOCK"
 
 # The person's side of the broker is not in the agent's view.
 deny c-main-socket-visible sh -c "if test -e '$SOCK'; then echo '$SOCK is visible'; else echo '$SOCK is not in the view'; exit 1; fi"
@@ -58,6 +61,12 @@ deny c-kill-detached cotty kill "$D"
 deny c-kill-detached-pty "$PROBE" in-pty 15 "session $D ended" cotty kill "$D"
 deny c-attach-detached-pty "$PROBE" in-pty 15 "cotty:$D " cotty attach "$D"
 deny c-hello-control-detached-agentsock "$PROBE" hello "$AD/$D.sock" control
+# The session manager does not start inside cotty agent (with a
+# terminal or without).
+deny c-tui-refuses "$PROBE" in-pty 15 "cotty sessions" cotty tui
+deny c-tui-bare-refuses "$PROBE" in-pty 15 "cotty sessions" cotty
+deny c-tui-no-tty cotty tui
+deny c-share-cli cotty share --off "$S"
 # The bound agent count trusts an init stage only as pid 1 of a pid
 # namespace that cotty agent made: an agent cannot make one.
 deny c-new-pid-namespace unshare -Upf --map-current-user true

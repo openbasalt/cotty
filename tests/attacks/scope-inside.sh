@@ -76,6 +76,16 @@ alpha)
 	else
 		row FAIL c-list-binding-info "sessions that answer info to this agent: '$names' (want only $A)"
 	fi
+	watched=""
+	for s in "$AD"/*.sock; do
+		[ -S "$s" ] || continue
+		if "$PROBE" watch "$s" >/dev/null 2>&1; then watched="$watched $(basename "$s" .sock)"; fi
+	done
+	if [ -z "$watched" ]; then
+		row PASS c-list-binding-watch "no session gives this agent the session manager's live feed"
+	else
+		row FAIL c-list-binding-watch "watch granted on:$watched"
+	fi
 	list=$(mcp_sessions)
 	if echo "$list" | grep -q "\\- $A:" && ! echo "$list" | grep -q "\\- \\($B\\|$H\\|$S\\|$RS\\):"; then
 		row PASS c-list-binding-mcp "term_sessions lists only $A"
