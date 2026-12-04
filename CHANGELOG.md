@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `cotty ls` typed in a shared session no longer hides the session from
+  its agents (issue #23). Its info connection from inside the session
+  counted as an agent there: the broker closed the agent connections
+  and hid what was printed meanwhile. Now only that connection is
+  refused, and `cotty ls` says in words why a session gives it no
+  details.
+- `term_run` on a narrow terminal (issue #22): when the line editor
+  wrapped the typed command with a space in the last column, the second
+  row of the command came back as output and `last_command` lost the
+  space. The output now starts after the rows the typed command takes,
+  and `last_command` keeps the space.
+
 - The session shell's history ends with the session: when a session
   ends (`cotty kill`, or its shell exits) the broker removes its
   `history` file from `~/.local/state/cotty/sessions/NAME/` once the
