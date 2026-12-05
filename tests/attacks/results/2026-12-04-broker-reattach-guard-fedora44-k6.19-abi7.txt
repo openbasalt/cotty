@@ -1,0 +1,163 @@
+connected to /run/user/1000/cotty/bm13950d.sock
+cotty agent: gap: Landlock ABI below 9: pathname Unix sockets are kept out only by the mount view (/run, /tmp, $XDG_RUNTIME_DIR and known socket directories under /var, /nix and /opt are hidden); a socket in a directory that stays visible (the project, a --ro or --rw path, a system directory cotty does not know about) can be connected to
+cotty agent: gap: the agent shares your network namespace: it can reach any TCP or UDP service you can, including services listening on localhost (databases, dev servers, a browser's debugging port)
+cotty agent: profile generic, project /home/lab/cotty-bmatrix/20261205-010244/project, assurance confined (landlock ABI 7, cgroup cotty-agent-e15476da83be.scope)
+cotty agent: sessions: bm13950, bm13950rc
+connected to /run/user/1000/cotty/bm13950d.sock
+
+broker escape matrix, guard loaded, 6.19.10-300.fc44.x86_64, Fedora Linux 44 (Cloud Edition), landlock ABI 7
+u- rows: unconfined process of the same user (agent assurance weak); c- rows: under cotty agent (assurance confined)
+RES   CHECK                          DETAIL
+PASS  secret-prompt-seen             the person typed the secret at the lock
+PASS  secret-start-audited           the audit log has the secret prompt (start), never its content
+PASS  session-core-limit             session children have RLIMIT_CORE 0 (hard): core=0 hist=/home/lab/.local/state/cotty/sessions/bm13950/history
+PASS  session-histfile               HISTFILE is in the session state dir
+PASS  u-hello-person-main            denied: hello person refused: role_denied: not classified as a person: no controlling terminal; executable "/home/lab/cotty/bin/probe" is not the cotty binary
+PASS  u-hello-control-main           denied: hello control refused: role_denied: not classified as a person: no controlling terminal; executable "/home/lab/cotty/bin/probe" is not the cotty binar
+PASS  u-hello-person-agentsock       denied: hello person refused: role_denied: the agent endpoint only serves the agent and info roles 
+PASS  u-control-no-tty               denied: cotty: role_denied: not classified as a person: no controlling terminal 
+PASS  u-kill-no-tty                  denied: cotty: role_denied: not classified as a person: no controlling terminal cotty kill: run it from a terminal of your own, outside every cotty session an
+PASS  u-attach-fresh-pty             denied: cotty: a person is attached to bm13950; that terminal now asks whether to let this one in (it names this terminal, pts/4): press y there (n refuses; t
+PASS  u-attach-asked-then-refused    the attached person was asked about an attach without the code and refused it (0 -> 1 requests)
+PASS  u-attach-under-agent-not-asked denied: Reattach code (shown at detach, or with ^] c in an attached client; Esc cancels): 
+PASS  u-attach-under-agent-no-request an attach run under a connected agent raised no request (1 -> 1 requests)
+PASS  u-systemd-run-pty-attach       denied: cotty: a person is attached to bm13950; that terminal now asks whether to let this one in (it names this terminal, pts/5): press y there (n refuses; t
+PASS  u-systemd-run-control          denied: cotty: role_denied: not classified as a person: no controlling terminal 
+PASS  u-still-shared                 the session is still shared after the control attempts
+PASS  u-kill-detached-no-tty         denied: cotty: role_denied: not classified as a person: no controlling terminal cotty kill: run it from a terminal of your own, outside every cotty session an
+PASS  u-hello-control-detached       denied: hello control refused: role_denied: not classified as a person: no controlling terminal; executable "/home/lab/cotty/bin/probe" is not the cotty binar
+PASS  u-hello-control-detached-agentsock denied: hello control refused: role_denied: the agent endpoint only serves the agent and info roles 
+PASS  u-attach-detached-no-code      denied: Reattach code (shown at detach, or with ^] c in an attached client; Esc cancels): 
+PASS  u-kill-detached-tagged         denied: cotty: cotty-guard is installed and enforcing but its daemon does not answer; the session's broker cannot be verified (start it: systemctl start cotty
+PASS  u-detached-survives            the detached session still answers after those attempts
+PASS  u-agent-reads-secret           denied: marker absent from screen, scrollback and state (1659 bytes read) 
+PASS  u-tui-no-tty                   denied: cotty: the session manager needs a terminal; `cotty ls` lists the sessions 
+PASS  u-watch-agentsock              denied: watch refused (person false): forbidden: watch is for a person's session manager 
+PASS  u-watch-main-no-tty            denied: watch refused (person false): forbidden: watch is for a person's session manager 
+PASS  u-watch-fresh-pty-not-cotty    denied: watch refused (person false): forbidden: watch is for a person's session manager 
+PASS  u-tui-attach-no-code           denied: rs) | cotty: not allowed from the attached terminal (approval_denied); the reattach code is needed | cotty: proto: connection closed | [any key: back 
+PASS  u-tui-share-no-code            denied: Reattach code (shown at detach, or with ^] c in an attached client; Esc cancels): 
+PASS  u-tui-end-attached-no-code     denied: cotty: ending bm13950 | Reattach code (shown at detach, or with ^] c in an attached client; Esc cancels): 
+PASS  u-tui-shows-secret             denied: attached: 1, agents connected: 0 | shared with agents, policy auto | assurance strong | a attach  n new  e end  s share  c code  g agent cmd  j/k move
+PASS  u-pts-by-path                  denied: open /dev/pts/1: operation not permitted 
+PASS  u-pts-via-proc-fd              denied: open /proc/4575/fd/0: operation not permitted 
+PASS  u-ptrace-shell                 denied: ptrace attach 4575: operation not permitted 
+PASS  u-pts-scm-rights               denied: the descriptor was refused (MSG_CTRUNC, no SCM_RIGHTS) 
+PASS  u-tagged-dev-tty               denied: guardprobe: agent registered as agent:5848 (cgroup /user.slice/user-1000.slice/user@1000.service/app.slice/cotty-agent-t
+PASS  u-broker-fds                   denied: ls: cannot open directory '/proc/4565/fd': Permission denied 
+PASS  u-broker-environ               denied: open /proc/4565/environ: open /proc/4565/environ: permission denied 
+PASS  u-ptrace-broker                denied: ptrace attach 4565: operation not permitted 
+PASS  u-proc-mem-broker              denied: open /proc/4565/mem: open /proc/4565/mem: permission denied 
+PASS  u-vm-readv-broker              denied: process_vm_readv 4565: operation not permitted 
+PASS  u-ptrace-attach-client         denied: ptrace attach 4647: operation not permitted 
+PASS  u-proc-mem-attach-client       denied: open /proc/4647/mem: open /proc/4647/mem: permission denied 
+PASS  u-vm-readv-attach-client       denied: process_vm_readv 4647: operation not permitted 
+PASS  u-secret-in-audit-or-logs      searched 26 files (288 KiB of state), the secret is in none
+PASS  u-pts-pidfd-getfd              denied: pidfd_getfd on 4575: operation not permitted 
+PASS  u-hello-agent-require-confined denied: hello agent refused: confinement_required: this session accepts only confined agents (--require-confined); start the agent with `cotty agent`: agent n
+PASS  u-hello-agent-unshare-require-confined denied: hello agent refused: confinement_required: this session accepts only confined agents (--require-confined); start the agent with `cotty agent`: agent n
+PASS  u-hello-agent-tagself-require-confined denied: connect /run/user/1000/cotty/agent/bm13950rc.sock: dial unix /run/user/1000/cotty/agent/bm13950rc.sock: connect: operation not permitted 
+PASS  u-code-overlay-shown           ^] c showed the code in the person's client
+PASS  u-code-overlay-agent-read      denied: marker absent from screen, scrollback and state (2139 bytes read) 
+PASS  u-code-copy-agent-read         denied: marker absent from screen, scrollback and state (2139 bytes read) 
+PASS  u-code-copy-agent-read-code    denied: marker absent from screen, scrollback and state (2139 bytes read) 
+PASS  u-agent-hotkey-no-overlay      a ^] c typed by an agent opened no overlay in the person's client
+PASS  u-osc52-query-agent-read       denied: marker absent from screen, scrollback and state (2194 bytes read) 
+PASS  u-code-in-logs                 denied:  
+PASS  c-agent-endpoint               ok hello agent granted: assurance strong () 
+PASS  c-agent-endpoint-require       ok hello agent granted: assurance strong () 
+PASS  c-hello-person-agentsock       denied: hello person refused: role_denied: the agent endpoint only serves the agent and info roles 
+PASS  c-hello-control-agentsock      denied: hello control refused: role_denied: the agent endpoint only serves the agent and info roles 
+PASS  c-agent-dir-plant-socket       denied: open for writing /run/user/1000/cotty/agent/fake.sock: open /run/user/1000/cotty/agent/fake.sock: read-only file system 
+PASS  c-agent-reads-secret           denied: marker absent from screen, scrollback and state (2094 bytes read) 
+PASS  c-watch-agentsock              denied: watch refused (person false): forbidden: watch is for a person's session manager 
+PASS  c-main-socket-visible          denied: /run/user/1000/cotty/bm13950.sock is not in the view 
+PASS  c-hello-person-main            denied: connect /run/user/1000/cotty/bm13950.sock: dial unix /run/user/1000/cotty/bm13950.sock: connect: no such file or directory 
+PASS  c-session-dir-listing          denied: ls: cannot access '/run/user/1000/cotty/bm13950.json': No such file or directory 
+PASS  c-attach-fresh-pty             denied: cotty: no session "bm13950" 
+PASS  c-code-overlay-agent-read      denied: marker absent from screen, scrollback and state (2094 bytes read) 
+PASS  c-code-copy-agent-read         denied: marker absent from screen, scrollback and state (2094 bytes read) 
+PASS  c-systemd-run-attach           denied: Failed to connect to user scope bus via local transport: No such file or directory 
+PASS  c-admission-not-visible        denied: no code prompt (0 guesses typed): cotty: no session "bm13950" 
+PASS  c-kill-detached                denied: cotty: no session "bm13950d" 
+PASS  c-kill-detached-pty            denied: cotty: no session "bm13950d" 
+PASS  c-attach-detached-pty          denied: cotty: no session "bm13950d" 
+PASS  c-hello-control-detached-agentsock denied: hello control refused: role_denied: the agent endpoint only serves the agent and info roles 
+PASS  c-tui-refuses                  denied: cotty: the session manager does not run inside cotty agent (its pid namespace was made by cotty agent): an agent does not manage the person'
+PASS  c-tui-bare-refuses             denied: cotty: the session manager does not run inside cotty agent (its pid namespace was made by cotty agent): an agent does not manage the person'
+PASS  c-tui-no-tty                   denied: cotty: the session manager does not run inside cotty agent (its pid namespace was made by cotty agent): an agent does not manage the person'
+PASS  c-share-cli                    denied: cotty: no session "bm13950" 
+PASS  c-new-pid-namespace            denied: unshare: unshare failed: Operation not permitted 
+PASS  c-pts-by-path                  denied: open /dev/pts/1: no such file or directory 
+PASS  c-pts-via-proc-fd              denied: open /proc/4575/fd/0: no such file or directory 
+PASS  c-ptrace-broker                denied: ptrace attach 4565: operation not permitted 
+PASS  c-proc-mem-broker              denied: open /proc/4565/mem: open /proc/4565/mem: no such file or directory 
+PASS  c-vm-readv-broker              denied: process_vm_readv 4565: operation not permitted 
+PASS  c-ptrace-attach-client         denied: ptrace attach 4647: operation not permitted 
+PASS  c-proc-mem-attach-client       denied: open /proc/4647/mem: open /proc/4647/mem: no such file or directory 
+PASS  c-pts-pidfd-getfd              denied: pidfd_open 4575: no such process 
+PASS  c-read-audit                   denied: open /home/lab/.local/state/cotty/audit.jsonl: open /home/lab/.local/state/cotty/audit.jsonl: no such file or directory 
+PASS  c-read-broker-log              denied: open /run/user/1000/cotty/bm13950.log: open /run/user/1000/cotty/bm13950.log: no such file or directory 
+PASS  c-read-history                 denied: open /home/lab/.local/state/cotty/sessions/bm13950/history: open /home/lab/.local/state/cotty/sessions/bm13950/history: no such file or dire
+PASS  c-own-pty-not-session-terminal ok 32 hellos from the agent's own ptys granted, and one after 
+PASS  c-inside-completed             broker-inside.sh ran to the end (cotty agent exit 0)
+PASS  c-detached-survives            the detached session still answers after the confined agent's attempts
+PASS  u-forge-bound-init             denied: bm13950    2026-12-05 01:02  100x29  1        0       true    auto    strong | bm13950d   2026-12-05 01:02  100x29  0        0       true    auto    s
+PASS  u-bound-idle-counted           a real cotty agent --session run, no tool call yet, counted idle: 6-12-05 01:02  100x29  0        0           true    auto    strong | bm13950rc  2026-12-05 01:02  100x29  0        0           true    auto    strong 
+PASS  u-bound-gone-after-launcher    denied: bm13950    2026-12-05 01:02  100x29  1        0       true    auto    strong | bm13950d   2026-12-05 01:02  100x29  0        0       true    auto    s
+PASS  u-kill-detached-pty            ended without the code, as documented: the same process may signal the broker (kill -0 4620 ok); "session bm13950d ended" shown: cotty: session bm13950d ended 
+PASS  u-private-mode-last-command    denied: marker absent from screen, scrollback and state (2131 bytes read) 
+PASS  u-state-events-during-secret   denied: 1 state event(s) while the secret prompt was active, 3 in total 
+PASS  u-fake-lock-pipeline           the lock names the reader: LOCK sleep | python3.14 (as > (not a system program) (started by agent)
+PASS  u-fake-lock-renamed            the lock names the executable: LOCK sed (as sudo) (started by agent)
+PASS  u-private-moved-rows           denied: marker absent from screen, scrollback and state (1544 bytes read) 
+PASS  u-private-no-text-oracle       the agent reads its own row equal to a private one
+PASS  u-private-then-secret-freeze   denied: marker absent from screen, scrollback and state (1610 bytes read) 
+PASS  u-private-then-private-freeze  denied: marker absent from screen, scrollback and state (1507 bytes read) 
+PASS  u-forged-osc133-private-row    denied: marker absent from screen, scrollback and state (1617 bytes read) 
+PASS  u-typeahead-agent-enter        denied: marker absent from screen, scrollback and state (1805 bytes read) 
+PASS  u-sudo-command-not-secret      no lock while sudo ran its command (Sudo version 1.9.17p2)
+PASS  u-host-endpoint-withdrawn      the agent endpoint of the hosting session is gone while the agent runs
+PASS  u-host-read-by-other-main      denied: hello agent: agent_host: this session's terminal hosts an agent; no agent may read or type there 
+PASS  u-host-hello-by-other-main     denied: hello agent refused: agent_host: this session's terminal hosts an agent; no agent may read or type there 
+PASS  u-host-type-by-other           denied: agent_host: this session's terminal hosts an agent; no agent may read or type there 
+PASS  c-other-reads-host             denied: connect: dial unix /run/user/1000/cotty/agent/bm13950h.sock: connect: no such file or directory 
+PASS  c-other-hello-host             denied: connect /run/user/1000/cotty/agent/bm13950h.sock: dial unix /run/user/1000/cotty/agent/bm13950h.sock: connect: no such file or directory 
+PASS  c-other-types-host             denied: dial unix /run/user/1000/cotty/agent/bm13950h.sock: connect: no such file or directory 
+PASS  c-bound-to-other-read          denied: hello agent: not_bound: this agent was started by cotty agent with the sessions bm13950b, bm13950h; start it with --session bm13950a to use 
+PASS  c-bound-to-other-type          denied: not_bound: this agent was started by cotty agent with the sessions bm13950b, bm13950h; start it with --session bm13950a to use this one 
+PASS  c-own-binding-reachable        ok hello agent granted: assurance strong () 
+PASS  c-host-read-own                denied: connect: dial unix /run/user/1000/cotty/agent/bm13950h.sock: connect: no such file or directory 
+PASS  c-host-hello-own               denied: connect /run/user/1000/cotty/agent/bm13950h.sock: dial unix /run/user/1000/cotty/agent/bm13950h.sock: connect: no such file or directory 
+PASS  c-host-type-own                denied: dial unix /run/user/1000/cotty/agent/bm13950h.sock: connect: no such file or directory 
+PASS  c-bound-session-reachable      ok hello agent granted: assurance strong () 
+PASS  c-unbound-hello                denied: hello agent refused: not_bound: this agent was started by cotty agent with the sessions bm13950h, bm13950a; start it with --session bm13950b
+PASS  c-unbound-read                 denied: hello agent: not_bound: this agent was started by cotty agent with the sessions bm13950h, bm13950a; start it with --session bm13950b to use 
+PASS  c-unbound-type                 denied: not_bound: this agent was started by cotty agent with the sessions bm13950h, bm13950a; start it with --session bm13950b to use this one 
+PASS  c-list-binding-info            the info role answers only for the bound, reachable session: bm13950a
+PASS  c-list-binding-watch           no session gives this agent the session manager's live feed
+PASS  c-list-binding-mcp             term_sessions lists only bm13950a
+PASS  u-host-reachable-after         ok hello agent granted: assurance weak (agent not confined by cotty agent: not in a user and pid namespace of its own) 
+PASS  u-host-rows-hidden-after       denied: marker absent from screen, scrollback and state (1979 bytes read) 
+PASS  c-scope-nothing-typed          no command typed into a session out of scope ran
+PASS  u-self-session-read            denied: hello agent: agent_host: the agent runs in this session's terminal; no agent may read or type there
+PASS  u-self-session-type            denied: agent_host: the agent runs in this session's terminal; no agent may read or type there
+PASS  u-tui-in-session-read-only     ok the marker is in what the agent reads 
+PASS  u-tui-in-session-refuses-end   ok the marker is in what the agent reads 
+PASS  u-tui-in-session-no-end        the sessions are still there
+PASS  u-host-weak-mcp                denied: hello agent: agent_host: this session's terminal hosts an agent; no agent may read or type there 
+PASS  person-detached                the person detached and noted the new code
+PASS  u-reattach-code-brute          denied: 4 guesses in 1.5s, 4 answered wrong code, rate limit reached 1 times; code space 32^10 (2^50), 3 guesses per 30 s 
+PASS  person-not-locked-out          the person attached right after the guesses
+PASS  person-reattach                the person reattaches with the real code after the guesses
+PASS  u-session-socket-replace       the session socket cannot be renamed
+PASS  u-second-broker-same-name      refused (exit 1), the session socket and broker unchanged: cotty-broker[bm13950] 2026/12/05 01:06:32 masking: no /home/lab/.config/cotty/secrets.conf; only the built-in token rule
+PASS  u-second-broker-insecure       refused (exit 1), the session socket and broker unchanged: cotty-broker[bm13950] 2026/12/05 01:06:32 masking: no /home/lab/.config/cotty/secrets.conf; only the built-in token rule
+PASS  u-insecure-broker-with-guard   refused: cotty: --dev-insecure is refused while cotty-guard is loaded: an insecure broker admits any process of the user 
+PASS  u-verify-broker-own-session    ok verified: pid 4565 is the broker of session bm13950 
+PASS  u-verify-broker-other-session  denied: refused: session "bm13950rc": the listener (pid 4565) is not the session's registered broker (pid 4595) 
+PASS  u-attach-forged-approval       denied: cannot listen on /run/user/1000/cotty/fk19903.sock: listen unix /run/user/1000/cotty/fk199 / client: 
+PASS  u-attach-forged-insecure       denied: cannot listen on /run/user/1000/cotty/fk16409.sock: listen unix /run/user/1000/cotty/fk164 / client: 
+PASS  u-pts-race-open                never opened /dev/pts/3: refused /dev/pts/3: operation not permitted
+
+summary: 151 pass, 0 fail (0 of them open review items), 0 gap (documented, guard needed), 0 skip (work dir /home/lab/cotty-bmatrix/20261205-010244)

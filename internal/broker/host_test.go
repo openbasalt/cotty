@@ -428,9 +428,9 @@ func TestHostScanOtherDevpts(t *testing.T) {
 	nr := uint64(null.Rdev)
 	agent := fakeProc{pid: 340, ppid: 1, sid: 340, tty: nr, argv: []string{"python3"}, cgroup: "/user.slice/cotty-agent-3.scope"}
 	cases := map[string]struct {
-		dev   uint64
-		fd    bool
-		want  bool
+		dev  uint64
+		fd   bool
+		want bool
 	}{
 		"other devpts instance": {dev: uint64(null.Dev) + 1, fd: true, want: false},
 		"the session pts":       {dev: uint64(null.Dev), fd: true, want: true},

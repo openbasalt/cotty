@@ -786,8 +786,15 @@ Tests: unit tests `TestOverlay*`, `TestCodeField`, `TestOSC52`,
 `TestCodeOverlayTimeout`, `TestAgentHotkeyNoOverlay`,
 `TestReattachAllow`, `TestReattachRefuse`, `TestReattachCancel`,
 `TestReattachCodeThenAllow`, `TestReattachRequestTimeout`,
-`TestAgentCannotAnswerRequest`, `TestTUIAttachAsksAttached`; matrix
-rows above.
+`TestAgentCannotAnswerRequest`, `TestTUIAttachAsksAttached`,
+`TestAttachUnderAgentNotAsked`; matrix rows above. Run on 2026-12-04 on
+Fedora 44 (kernel 6.19, Landlock ABI 7): broker matrix without the
+guard 139 pass, 0 fail, 7 gap, 2 skip; with the guard loaded 151 pass,
+0 fail, 0 gap, 0 skip. Reports:
+`tests/attacks/results/2026-12-04-broker-reattach-*.txt`. The approval
+without the code with the guard loaded (a second terminal admitted
+after `y` in the attached one, no code asked) was checked by hand in the
+same VM; no matrix row drives two terminals yet.
 
 ## How a session's terminal is recognised
 
@@ -803,9 +810,11 @@ at the open files of the peer (and of its session leader) through
 superblock and inode, from `stat`) confirms it; a pts of the same
 number on another superblock, and none on the session's, rules it out.
 When the descriptors cannot be read, the broker keeps the session from
-agents, as before. Row `c-own-pty-not-session-terminal` (broker-inside.sh)
-opens 32 ptys inside `cotty agent` and asks for the agent role from
-each; unit test `TestPtsOfProcess`.
+agents, as before. The same check applies to the broker's periodic scan
+for agent processes on the session's terminal. Row
+`c-own-pty-not-session-terminal` (broker-inside.sh) opens 32 ptys
+inside `cotty agent` and asks for the agent role from each; unit tests
+`TestPtsOfProcess`, `TestHostScanOtherDevpts`.
 
 ## Ending a detached session
 

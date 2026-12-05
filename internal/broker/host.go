@@ -76,8 +76,8 @@ type hostScanner struct {
 	// superblock and inode): a process whose terminal only has the same
 	// number is on another devpts instance (ctlTTYIsSession).
 	ttyDev, ttyIno uint64
-	self     int
-	cottyExe string // base name of the cotty binary
+	self           int
+	cottyExe       string // base name of the cotty binary
 
 	mu    sync.Mutex // one scan at a time
 	at    time.Time
