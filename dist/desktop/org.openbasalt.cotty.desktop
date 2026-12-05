@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=cotty
+GenericName=Shared Terminal Sessions
+Comment=List, start, attach to and share terminal sessions you work in with AI coding agents
+Exec=cotty tui
+TryExec=cotty
+Icon=org.openbasalt.cotty
+Terminal=true
+Categories=System;ConsoleOnly;
+Keywords=terminal;shell;session;shared;agent;AI;MCP;attach;
+StartupNotify=false

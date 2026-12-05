@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata for software centers (GNOME Software, KDE
+     Discover). Installed as /usr/share/metainfo/org.openbasalt.cotty.metainfo.xml
+     next to the desktop file it launches. -->
+<component type="desktop-application">
+  <id>org.openbasalt.cotty</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>cotty</name>
+  <summary>A terminal shared by a person and an AI coding agent</summary>
+  <description>
+    <p>
+      cotty lets you and an AI coding agent work in one real terminal
+      session at the same time. The agent reads the screen and types
+      through MCP, so any agent CLI that speaks MCP works. You see
+      everything it types, you can type at any moment and take the
+      keyboard back.
+    </p>
+    <p>
+      What you type at a password prompt never reaches the agent, values
+      on a masking list are hidden in everything it reads, and cotty agent
+      starts the agent CLI confined, so it cannot go around cotty to read
+      what cotty hides.
+    </p>
+    <p>
+      This entry opens the session manager in a terminal: every session,
+      what waits for you in each, and plain letter keys to attach, start,
+      end and share them.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.openbasalt.cotty.desktop</launchable>
+  <icon type="stock">org.openbasalt.cotty</icon>
+  <url type="homepage">https://github.com/openbasalt/cotty</url>
+  <url type="bugtracker">https://github.com/openbasalt/cotty/issues</url>
+  <developer id="org.openbasalt">
+    <name>OpenBasalt</name>
+  </developer>
+  <categories>
+    <category>System</category>
+  </categories>
+  <keywords>
+    <keyword>terminal</keyword>
+    <keyword>shared session</keyword>
+    <keyword>AI agent</keyword>
+    <keyword>MCP</keyword>
+  </keywords>
+  <provides>
+    <binary>cotty</binary>
+  </provides>
+  <recommends>
+    <control>keyboard</control>
+  </recommends>
+  <supports>
+    <control>console</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+</component>
