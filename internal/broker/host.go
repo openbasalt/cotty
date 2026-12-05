@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/openbasalt/cotty/internal/audit"
@@ -71,6 +72,10 @@ type hostScanner struct {
 	shellPID int
 	shellSID int
 	tty      uint64
+	// ttyDev and ttyIno identify the session pts as a file (its devpts
+	// superblock and inode): a process whose terminal only has the same
+	// number is on another devpts instance (ctlTTYIsSession).
+	ttyDev, ttyIno uint64
 	self     int
 	cottyExe string // base name of the cotty binary
 
@@ -168,7 +173,7 @@ func (h *hostScanner) scan() (bool, string) {
 	}
 	alive := map[int]bool{}
 	for _, st := range all {
-		inSession := desc[st.pid] || (h.shellSID > 0 && st.sid == h.shellSID) || (h.tty != 0 && st.tty == h.tty)
+		inSession := desc[st.pid] || (h.shellSID > 0 && st.sid == h.shellSID) || (h.tty != 0 && st.tty == h.tty && h.onSessionPTS(st))
 		if !inSession {
 			continue
 		}
@@ -186,6 +191,29 @@ func (h *hostScanner) scan() (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+// onSessionPTS: a process outside the shell's tree and kernel session
+// whose terminal has the session pts's number. It is on the session pts
+// unless its descriptors (or its session leader's) show a pts of that
+// number on another devpts instance only (ctlTTYIsSession); when they
+// show nothing, it counts as on the session pts, as before.
+func (h *hostScanner) onSessionPTS(st procStat) bool {
+	if h.ttyDev == 0 && h.ttyIno == 0 {
+		return true
+	}
+	for _, p := range []int{st.pid, st.sid} {
+		if p <= 0 {
+			continue
+		}
+		switch ptsOfProcess(hostProcRoot, p, h.tty, h.ttyDev, h.ttyIno) {
+		case ptsSession:
+			return true
+		case ptsOther:
+			return false
+		}
+	}
+	return true
 }
 
 func readProcStat(pid int) (procStat, error) {
@@ -211,6 +239,7 @@ func readProcStat(pid int) (procStat, error) {
 // newHostScanner is called once the shell runs.
 func (b *Broker) newHostScanner() *hostScanner {
 	return &hostScanner{shellPID: b.classifier.ShellPID, shellSID: b.classifier.ShellSID, tty: b.classifier.SessionTTY,
+		ttyDev: b.ptsDev, ttyIno: b.ptsIno,
 		self: os.Getpid(), cottyExe: filepath.Base(b.classifier.SelfExe), peers: map[int]uint64{},
 		boundAgent: b.classifier.BoundAgent, selfPidNS: b.classifier.SelfPidNS, notInit: map[procKey]bool{}}
 }
@@ -335,7 +364,8 @@ func (b *Broker) runsInSession(c *conn) bool {
 	if shell <= 0 {
 		return false
 	}
-	if c.info.PID == shell || (sid > 0 && c.info.SID == sid) || (b.classifier.SessionTTY != 0 && c.info.TTYNr == b.classifier.SessionTTY) {
+	if c.info.PID == shell || (sid > 0 && c.info.SID == sid) ||
+		(b.classifier.SessionTTY != 0 && c.info.TTYNr == b.classifier.SessionTTY && b.ctlTTYIsSession(c.info.PID, c.info.SID)) {
 		return true
 	}
 	for _, p := range c.info.ChainPIDs {
@@ -373,4 +403,76 @@ func agentLabel(c *conn) string {
 		return c.verdict.Agent.Label
 	}
 	return peer.WeakLabel(c.info)
+}
+
+// ctlTTYIsSession is asked when a peer's controlling terminal has the
+// session pts's device number: is it this session's pts, or a pts with
+// the same number on another devpts instance (a confined agent that
+// opened a pty in its own /dev/pts)? The number /proc/PID/stat reports
+// does not say which instance it came from; the peer's open files do.
+// The peer's descriptors, then those of its session leader, are looked
+// at: a descriptor on the session pts itself (same devpts superblock and
+// inode) answers yes; a pts with the same number on another superblock,
+// and none on the session pts, answers no. Anything else (descriptors
+// not readable, no pts among them) answers yes, as before: the session is
+// then kept from agents, which fails closed.
+func (b *Broker) ctlTTYIsSession(pid, sid int) bool {
+	if b.ptsDev == 0 && b.ptsIno == 0 {
+		return true
+	}
+	for _, p := range []int{pid, sid} {
+		if p <= 0 {
+			continue
+		}
+		switch ptsOfProcess(procRoot, p, b.ptsRdev, b.ptsDev, b.ptsIno) {
+		case ptsSession:
+			return true
+		case ptsOther:
+			return false
+		}
+	}
+	return true
+}
+
+// procRoot is where procfs is mounted (a variable for tests).
+var procRoot = "/proc"
+
+// ptsMatch is what a process's descriptors say about a pts number.
+type ptsMatch int
+
+const (
+	ptsUnknown ptsMatch = iota // no descriptor with that device number (or unreadable)
+	ptsSession                 // a descriptor on the session pts itself
+	ptsOther                   // only descriptors on a pts of that number elsewhere
+)
+
+// maxFDsLooked bounds how many descriptors of one process are looked at.
+const maxFDsLooked = 512
+
+// ptsOfProcess looks at the open descriptors of pid for character
+// devices with device number rdev, and tells whether one of them is the
+// file dev/ino (the session pts).
+func ptsOfProcess(proc string, pid int, rdev, dev, ino uint64) ptsMatch {
+	dir := proc + "/" + strconv.Itoa(pid) + "/fd"
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return ptsUnknown
+	}
+	res := ptsUnknown
+	for i, e := range ents {
+		if i >= maxFDsLooked {
+			break
+		}
+		var st syscall.Stat_t
+		// stat follows the descriptor to the open file itself, in
+		// whatever mount namespace it was opened.
+		if syscall.Stat(dir+"/"+e.Name(), &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFCHR || uint64(st.Rdev) != rdev {
+			continue
+		}
+		if uint64(st.Dev) == dev && uint64(st.Ino) == ino {
+			return ptsSession
+		}
+		res = ptsOther
+	}
+	return res
 }

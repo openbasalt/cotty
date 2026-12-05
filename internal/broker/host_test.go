@@ -414,3 +414,45 @@ func TestInfoFromInsideKeepsSession(t *testing.T) {
 		t.Fatal("an agent connection from inside the session did not make it a host")
 	}
 }
+
+// TestHostScanOtherDevpts: a process in an agent cgroup whose terminal
+// only has the session pts's number, from another devpts instance (a pty
+// the agent opened in its own /dev/pts), does not make the session an
+// agent host; on the session pts itself, or when its descriptors tell
+// nothing, it does. /dev/null stands in for the pts.
+func TestHostScanOtherDevpts(t *testing.T) {
+	var null unix.Stat_t
+	if unix.Stat("/dev/null", &null) != nil {
+		t.Skip("no /dev/null")
+	}
+	nr := uint64(null.Rdev)
+	agent := fakeProc{pid: 340, ppid: 1, sid: 340, tty: nr, argv: []string{"python3"}, cgroup: "/user.slice/cotty-agent-3.scope"}
+	cases := map[string]struct {
+		dev   uint64
+		fd    bool
+		want  bool
+	}{
+		"other devpts instance": {dev: uint64(null.Dev) + 1, fd: true, want: false},
+		"the session pts":       {dev: uint64(null.Dev), fd: true, want: true},
+		"nothing to tell":       {dev: uint64(null.Dev) + 1, fd: false, want: true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			writeFakeProc(t, append(baseProcs(), agent))
+			if c.fd {
+				fd := filepath.Join(hostProcRoot, "340", "fd")
+				if err := os.MkdirAll(fd, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("/dev/null", filepath.Join(fd, "0")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b := hostBroker(t)
+			b.host.tty, b.host.ttyDev, b.host.ttyIno = nr, c.dev, uint64(null.Ino)
+			if on, why := b.host.scan(); on != c.want {
+				t.Fatalf("hosting %v (%s), want %v", on, why, c.want)
+			}
+		})
+	}
+}

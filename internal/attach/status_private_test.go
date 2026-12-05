@@ -30,3 +30,22 @@ func TestStatusPrivateHistory(t *testing.T) {
 		t.Errorf("private segment outside private mode: %q", line)
 	}
 }
+
+// TestStatusLineRoot (issue #21): while the foreground job runs as root
+// the whole line turns red and says ROOT in words (monochrome terminals).
+func TestStatusLineRoot(t *testing.T) {
+	st := proto.Status{State: proto.State{Assurance: "confined", Shared: true,
+		Foreground: &proto.Program{PID: 7, Name: "sudo", Root: true}}}
+	line := renderStatus(statusSegments(st, uiState{session: "work"}), 100)
+	if !strings.Contains(line, "# ROOT: sudo") || !strings.Contains(line, sgrRootBar) || !strings.Contains(line, sgrRoot) {
+		t.Fatalf("root line: %q", line)
+	}
+	// Narrow: the word stays.
+	if narrow := renderStatus(statusSegments(st, uiState{session: "work"}), 24); !strings.Contains(narrow, "ROOT") {
+		t.Fatalf("narrow root line: %q", narrow)
+	}
+	st.Foreground.Root = false
+	if line := renderStatus(statusSegments(st, uiState{session: "work"}), 100); strings.Contains(line, "ROOT") || strings.Contains(line, sgrRootBar) {
+		t.Fatalf("not root: %q", line)
+	}
+}

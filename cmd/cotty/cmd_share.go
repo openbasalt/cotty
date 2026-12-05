@@ -108,13 +108,13 @@ func runKill(args []string) int {
 	paths := session.PathsFor(dir, name)
 	meta, _ := session.ReadMeta(paths.Meta)
 	asked := false
-	prompt := func(wrong bool) (string, error) {
+	prompt := func(p attach.CodePrompt) (string, error) {
 		if !asked {
 			asked = true
 			fmt.Fprintf(os.Stderr, "cotty kill: a person is attached to session %s: end it from there (exit its shell), "+
 				"or type its reattach code (^] c in that client shows it)\n", name)
 		}
-		return attach.PromptCode(wrong)
+		return attach.PromptCode(p)
 	}
 	cl, _, err := attach.Connect(attach.ConnectOptions{Socket: paths.Socket, Session: name,
 		Hello: proto.Hello{Role: proto.RoleControl, Client: "cotty-kill"}, Detached: true, PromptCode: prompt,

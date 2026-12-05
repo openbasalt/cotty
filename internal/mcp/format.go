@@ -110,6 +110,17 @@ func programText(p *proto.Program) string {
 	return s
 }
 
+// commandRunning reports whether the last command the shell started has
+// not finished: the broker says so (Shell.Running), or, from a broker
+// that does not, the shell is neither at its prompt nor at its line
+// editor (the kernel's view of the terminal).
+func commandRunning(st proto.State) bool {
+	if st.Shell.Running {
+		return true
+	}
+	return st.Shell.Integration && !st.Shell.AtPrompt && st.Shell.LineEditor != nil && !*st.Shell.LineEditor
+}
+
 // stateText describes the state for a model, one fact per line.
 func stateText(st proto.State) string {
 	var b strings.Builder
@@ -151,14 +162,23 @@ func stateText(st proto.State) string {
 		line("your keyboard request is shown to the person")
 	}
 	if st.Foreground != nil {
-		line("foreground program: %s (pid %d)", st.Foreground.Name, st.Foreground.PID)
+		root := ""
+		if st.Foreground.Root {
+			root = ", runs as root (what is typed there runs with root's rights)"
+		}
+		line("foreground program: %s (pid %d)%s", st.Foreground.Name, st.Foreground.PID, root)
 	}
 	if st.AltScreen {
 		line("full-screen program: yes")
 	}
 	if st.Shell.Integration {
 		code := "unknown"
-		if st.Shell.ExitCode != nil {
+		switch {
+		case commandRunning(st):
+			// An exit code next to a command that has not finished would be
+			// the previous command's.
+			code = "none yet (still running)"
+		case st.Shell.ExitCode != nil:
 			code = fmt.Sprint(*st.Shell.ExitCode)
 		}
 		at := "no"

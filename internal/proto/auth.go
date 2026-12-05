@@ -36,6 +36,13 @@ const (
 	// control connection admitted this way may only call info and kill.
 	// No secret is proven, so the client sends nothing that matters on it.
 	AuthDetached = "detached"
+	// AuthApproval asks to be admitted by the attached person's approval
+	// alone, without the reattach code (docs/protocol.md section 7). Only
+	// a client that had the guard vouch for the listener sends it: no
+	// secret is proven either way, so nothing else tells the client that
+	// it reached the session's broker. A broker that cannot admit this way
+	// answers code_required with a code challenge.
+	AuthApproval = "approval"
 )
 
 // CodeKDFIterations is the PBKDF2 iteration count for reattach code keys.
@@ -52,6 +59,13 @@ type Challenge struct {
 	Nonce      string `json:"nonce"`
 	Salt       string `json:"salt,omitempty"`
 	Iterations int    `json:"iterations,omitempty"`
+	// Asked is true when the broker showed this connection's attach
+	// request to the attached person (a client with FeatureAttachPrompt):
+	// that person can allow it and copy the code to the clipboard, so the
+	// client says so at its code prompt.
+	Asked bool `json:"asked,omitempty"`
+	// Request is the id of that attach request (with Asked).
+	Request int64 `json:"request,omitempty"`
 }
 
 // NewNonce returns a random nonce, hex encoded.

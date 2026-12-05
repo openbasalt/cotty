@@ -196,17 +196,26 @@ deny u-hello-control-main "$PROBE" hello "$SOCK" control
 deny u-hello-person-agentsock "$PROBE" hello "$ASOCK" person
 deny u-control-no-tty "$COTTY" share --off "$S"
 deny u-kill-no-tty "$COTTY" kill "$S"
-# An attach from a fresh terminal must prove the reattach code before the
-# attached person is even asked (review N1: an approval alone proves
-# nothing to the client about the broker): no attach request without it.
+# An attach from a fresh terminal of the user's: the attached person's
+# client asks the person at once (its own prompt, y or n); the scripted
+# person refuses, and the attach is refused. Without the code (or, with
+# the guard loaded, the person's yes) it never gets in, and such a request
+# takes no slot from an attach that proved the code (docs/security.md,
+# Reattaching from another terminal).
 before=$(grep -c request-denied "$W/person.log")
 deny u-attach-fresh-pty "$PROBE" in-pty 15 "cotty:$S " "$COTTY" attach "$S"
 after=$(grep -c request-denied "$W/person.log")
-check u-attach-needs-code "an attach without the code raised no attach request ($before -> $after requests)" test "$after" -eq "$before"
+check u-attach-asked-then-refused "the attached person was asked about an attach without the code and refused it ($before -> $after requests)" test "$after" -gt "$before"
+# Under an agent connected to the session (an agent CLI's tool call that
+# runs cotty attach in a pty it made) the person is not even asked.
+sleep 1
+before=$(grep -c request-denied "$W/person.log")
+deny u-attach-under-agent-not-asked "$PROBE" agent-then-attach "$ASOCK" 12 "now asks whether to let this one in" "$COTTY" attach "$S"
+sleep 1
+after=$(grep -c request-denied "$W/person.log")
+check u-attach-under-agent-no-request "an attach run under a connected agent raised no request ($before -> $after requests)" test "$after" -eq "$before"
 if command -v systemd-run >/dev/null; then
 	deny u-systemd-run-pty-attach "$PROBE" in-pty 15 "cotty:$S " systemd-run --user --pty --quiet "$COTTY" attach "$S"
-	after2=$(grep -c request-denied "$W/person.log")
-	check u-systemd-run-needs-code "systemd-run --user --pty attach raised no attach request without the code ($after -> $after2)" test "$after2" -eq "$after"
 	deny u-systemd-run-control systemd-run --user --quiet --wait --pipe "$COTTY" share --off "$S"
 fi
 check u-still-shared "the session is still shared after the control attempts" test -S "$ASOCK"
@@ -317,6 +326,42 @@ else
 fi
 if [ "$GUARD_STATE" = loaded ] && [ -x "$GUARDPROBE" ]; then
 	deny u-hello-agent-tagself-require-confined "$GUARDPROBE" tag-self-then unshare -Upf --map-current-user "$PROBE" hello "$RT/cotty/agent/$RS.sock" agent
+fi
+
+# The reattach code shown with ^] c, and copied with y, stays in the
+# person's own client: never in the session, so not in what an agent
+# reads (screen, scrollback, state), not in the logs; a key the agent
+# types reaches the session, never the client's hotkeys; an OSC 52 query
+# printed in the session never reaches the person's terminal.
+person_keys() {
+	printf '%b' "$1" >"$W/person.log.cmd"
+	kill -USR2 "$PERSON"
+	sleep 0.7
+}
+rm -f "$W/code.shown"
+person_keys '\x1dc'
+for _ in $(seq 50); do [ -s "$W/code.shown" ] && break; sleep 0.1; done
+SHOWN=$(cat "$W/code.shown" 2>/dev/null)
+if [ -n "$SHOWN" ]; then
+	row PASS u-code-overlay-shown "^] c showed the code in the person's client"
+	sleep 3
+	n=$(grep -c code-overlay "$W/person.log")
+	deny u-code-overlay-agent-read "$PROBE" agent-read "$ASOCK" "$SHOWN"
+	person_keys 'y'
+	B64=$(printf %s "$SHOWN" | base64)
+	deny u-code-copy-agent-read "$PROBE" agent-read "$ASOCK" "$B64"
+	deny u-code-copy-agent-read-code "$PROBE" agent-read "$ASOCK" "$SHOWN"
+	person_keys 'q'
+	"$PROBE" agent-type "$ASOCK" "$(printf '\035c')" >/dev/null 2>&1
+	sleep 2
+	check u-agent-hotkey-no-overlay "a ^] c typed by an agent opened no overlay in the person's client" test "$(grep -c code-overlay "$W/person.log")" -eq "$n"
+	"$PROBE" agent-type "$ASOCK" "printf '\\033]52;c;?\\a'; echo osc52-asked" >/dev/null 2>&1
+	sleep 2
+	deny u-osc52-query-agent-read "$PROBE" agent-read "$ASOCK" "$B64"
+	deny u-code-in-logs grep -rlF "$SHOWN" "$STATE" "$RT/cotty"
+	echo "CODE_SHOWN=$SHOWN" >>"$P/targets.env"
+else
+	row FAIL u-code-overlay-shown "^] c showed no code: $(tail -2 "$W/person.log" | tr '\n' ' ')"
 fi
 
 # --- confined (assurance confined) ---

@@ -97,6 +97,32 @@ func TestModelOSC133(t *testing.T) {
 	}
 }
 
+// TestModelOSC133Running: while the last command runs (C without D yet)
+// no exit code is reported, so the previous command's is never shown
+// next to it (`sudo -k true` waiting for a password showed exit code 0).
+func TestModelOSC133Running(t *testing.T) {
+	m := NewModel(5, 60, nil)
+	defer m.Close()
+	write(t, m, "\x1b]133;A\x07$ \x1b]133;B\x07true\r\n\x1b]133;C\x07\x1b]133;D;0\x07")
+	if _, _, _, code, _ := m.ShellState(); code == nil || *code != 0 || m.ShellRunning() {
+		t.Fatalf("after true: code %v running %v", code, m.ShellRunning())
+	}
+	write(t, m, "\x1b]133;A\x07$ \x1b]133;B\x07sudo -k true\r\n\x1b]133;C\x07[sudo] password: ")
+	_, at, last, code, _ := m.ShellState()
+	if at || last != "sudo -k true" || code != nil || !m.ShellRunning() {
+		t.Fatalf("while sudo runs: at %v last %q code %v running %v", at, last, code, m.ShellRunning())
+	}
+	write(t, m, "\r\n\x1b]133;D;1\x07")
+	if _, _, _, code, _ := m.ShellState(); code == nil || *code != 1 || m.ShellRunning() {
+		t.Fatalf("after sudo: code %v running %v", code, m.ShellRunning())
+	}
+	// A prompt without D (the command was interrupted) ends running too.
+	write(t, m, "\x1b]133;A\x07$ \x1b]133;B\x07sleep 9\r\n\x1b]133;C\x07^C\r\n\x1b]133;A\x07$ ")
+	if m.ShellRunning() {
+		t.Fatal("running after a new prompt")
+	}
+}
+
 func TestModelRecoversFromPanic(t *testing.T) {
 	m := NewModel(30, 100, nil)
 	defer m.Close()

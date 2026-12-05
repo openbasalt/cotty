@@ -95,7 +95,14 @@ takes two rows. The screen follows a resize at once.
 Attach, new, end and share leave the manager's screen and run `cotty
 attach`, `cotty new`, `cotty kill` and `cotty share` on the terminal,
 from the manager's own binary: the reattach code is asked for the same
-way (echo off), and with a person attached that person approves. After
+way (echo off), and with a person attached that person approves. On a
+session with a person attached, `a` says first where the code comes
+from: the attached client is asked to let this terminal in (y there
+allows it and copies the code to the clipboard), and `^] c` there shows
+the code. Esc, or Backspace on the empty field, cancels the code prompt
+and goes straight back to the list, as the manager's own forms do with
+the same keys (nothing in the manager needs Esc: every action is a
+plain letter). After
 an attach or a new session the manager waits for a key, so the
 reattach code printed at detach (or by `new -d`) can be noted, then the
 list comes back; the result of `e` and `s` shows in the list. The
@@ -255,7 +262,11 @@ type (`agents:2 (1 idle)`, below), `confined-only` when the session
 requires confined agents, and the assurance level. In private mode it reads `PRIVATE` while the session's
 shell with cotty's integration is in front, and `PRIVATE: screen hidden,
 history not covered` otherwise (no integration, a nested shell, ssh, a
-REPL, an agent CLI or any other program in front). A pending attach request comes first (the oldest one,
+REPL, an agent CLI or any other program in front). While the foreground
+job runs as root (a member with effective uid 0: `sudo`, `su`, a root
+shell; issue #21) the whole line turns red and reads `# ROOT: NAME`, so
+a monochrome terminal says it too; agents get the fact in their state
+(`foreground program: sudo (pid N), runs as root`). A pending attach request comes first (the oldest one,
 which is the one `a` and `x` answer, with a count of the others), and
 names from the session are cut to a few cells, so neither can push the
 lock out of the line.
@@ -340,14 +351,61 @@ Hotkeys: `Ctrl-]` then
 | k   | take the keyboard (agents are refused) or give it back |
 | p   | private mode on or off |
 | y n | accept or reject the agent line waiting for confirmation |
-| a x | allow or deny a pending person attach |
+| a x | allow or deny a pending person attach (the request also opens a prompt of its own, below) |
 | s   | share the session with agents, or hide it |
-| c   | show the reattach code |
+| c   | show the reattach code until a key is pressed (y or Enter copies it) |
 | d   | detach (prints the reattach code) |
 | ?   | help |
 | Ctrl-] | send a literal Ctrl-] |
 
 `cotty new --help` and `cotty attach --help` print the same list.
+
+### The code box and the attach prompt
+
+`^] c` shows the reattach code in a box over the middle of the screen,
+in the attached client only, until a key is pressed (60 seconds at most,
+with a countdown). The box is text in the terminal, so it can be read
+and selected with the mouse; it is drawn again after any output and
+after a resize, and when it goes the client repaints the screen from its
+own copy of the session. `y` or Enter copies the code to the clipboard:
+the client writes OSC 52 to your own terminal (never into the session),
+and says whether your terminal is known to take it (kitty, foot,
+WezTerm, Ghostty, Alacritty, iTerm2 and Windows Terminal do; VTE
+terminals such as GNOME Terminal do not; inside tmux it needs `set -g
+set-clipboard on`). Any other key closes the box; no key typed while it
+is shown reaches the session. The code has ten characters from an
+alphabet without look-alikes (Crockford base 32: no I, L, O or U), in
+two groups of five; case, dashes and spaces do not matter when it is
+typed, and O, I and L are read as 0, 1 and 1.
+
+When another terminal attaches to a session you are attached to, your
+client opens a prompt of its own at once: which terminal (`pts/N`), the
+pid, and the first two programs above it. `y` allows it, `n`, Esc or
+Enter refuse it, and no answer within 60 seconds refuses it too; keys
+are ignored for the first 0.7 seconds, so typing in the session at that
+moment answers nothing, and a sequence or a paste is never an answer.
+The new terminal says which terminal it is (`it names this terminal,
+pts/7`): allow only a request that names the terminal you just used.
+What happens next:
+
+- Without cotty-guard (the usual case), the new terminal still needs the
+  code, because nothing else proves to it that it reached your session's
+  broker (Who is the person, below). `y` copies the code to the
+  clipboard and leaves it on screen; the new terminal is told it was
+  allowed and you paste the code there. A request you allowed is not
+  asked about again once the code is entered.
+- With cotty-guard loaded, the guard vouches for the broker to the new
+  terminal, and `y` lets it in without any code (`cotty attach --code`
+  skips this and asks for the code).
+- Typing the code first works as before: the prompt then says the
+  terminal already entered it, and `y` lets it in.
+
+`n` closes the new terminal's attach (it says it was refused) and keeps
+that terminal from asking again for 30 seconds. At the new terminal, Esc
+or Backspace on the empty field cancels (`cotty attach` exits with status
+3). Without a client that shows the prompt attached (an older cotty), the
+request appears only once the code is entered, as before, and `^] a` or
+`^] x` answer it.
 
 ## Private mode
 
@@ -508,14 +566,22 @@ when:
 
 1. it proves the creator token (the attach that `cotty new` runs itself);
 2. or it proves the reattach code; when a person is already attached,
-   that person then approves it with `^] a` as well (the request shows
-   the pid, program, terminal and the names of its first two parents,
-   which a program can choose; one request at a time; a
+   that person then approves it as well, in the prompt above or with `^]
+   a` (the request shows the pid, program, terminal and the names of its
+   first two parents, which a program can choose; one request at a time; a
    request whose client went away is dropped at once, and a terminal whose
-   request was denied waits 30 seconds before it may ask again).
+   request was denied waits 30 seconds before it may ask again). That
+   person is asked as soon as the terminal connects, before the code
+   (and can hand it the code with `y`), when the attached client shows
+   the prompt and the requester does not run under an agent connected to
+   the session;
+3. or, with cotty-guard loaded and keeping the session's socket, the
+   attached person's approval alone admits it: the guard is what tells
+   the new terminal that it reached the session's broker.
 
-An approval alone is not enough: the code is what lets the client check
-that it reached the session's broker, which proves it back.
+Without the guard an approval alone is not enough: the code is what lets
+the client check that it reached the session's broker, which proves it
+back.
 
 The reattach code is printed at detach and shown with `^] c`. It is read
 from the terminal with echo off, never from arguments or the environment,

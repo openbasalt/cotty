@@ -268,7 +268,14 @@ func (u *tuiApp) act(a tui.Action) bool {
 		u.w.sync()
 		u.refresh()
 	case tui.ActAttach:
-		return u.run(true, "attaching to "+a.Name+" (^] d detaches back to the session manager)", "attach", a.Name)
+		note := "attaching to " + a.Name + " (^] d detaches back to the session manager)"
+		if s, ok := u.m.Current(); ok && s.Name == a.Name && s.Info != nil && s.Info.Persons > 0 {
+			// Said before the code prompt: where the code comes from.
+			note = "attaching to " + a.Name + ", which a person is attached to: that terminal is asked to let this one in " +
+				"(y there allows it and copies the code to the clipboard; ^] c there shows the code). Esc, or Backspace " +
+				"on the empty field, cancels. ^] d detaches back to the session manager"
+		}
+		return u.run(true, note, "attach", a.Name)
 	case tui.ActNew:
 		args := []string{"new"}
 		if a.New.Name != "" {
@@ -337,6 +344,11 @@ func (u *tuiApp) run(pause bool, note string, args ...string) bool {
 		cmd.Stdout, cmd.Stderr = &buf, &buf
 	}
 	err := cmd.Run()
+	var ee *exec.ExitError
+	if pause && errors.As(err, &ee) && ee.ExitCode() == exitCancelled {
+		// The person cancelled at the code prompt (Esc): straight back.
+		pause = false
+	}
 	quit := false
 	// The command shares the terminal's foreground group: a Ctrl-C there
 	// reached this process too and is not a request to quit.

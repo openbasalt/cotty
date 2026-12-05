@@ -252,6 +252,12 @@ const (
 	EventStatus        = "status"
 	EventAttachRequest = "attach_request"
 	EventEnded         = "ended"
+	// EventAttachAnswer tells a requester that has not been admitted yet
+	// (it waits at the code prompt) what the attached person answered to
+	// its attach request: {"accepted": bool}. Sent only to a connection
+	// that raised a request before proving the code (AttachRequest.Kind
+	// "code"); after a refusal the broker closes the connection.
+	EventAttachAnswer = "attach_answer"
 	// EventInfo carries the info result to a watch connection (info role,
 	// person peers) whenever it changed.
 	EventInfo = "info"
@@ -274,6 +280,29 @@ type Hello struct {
 	// Proof is the client's proof for the broker's last challenge on this
 	// connection (hex); empty asks for a challenge.
 	Proof string `json:"proof,omitempty"`
+	// Features lists what the client can do beyond protocol version 1 as
+	// first published (FeatureAttachPrompt). Unknown entries are ignored.
+	Features []string `json:"features,omitempty"`
+}
+
+// Client features (Hello.Features).
+const (
+	// FeatureAttachPrompt: the attach client shows attach requests in a
+	// prompt of its own (y allows, n refuses) and can show the reattach
+	// code there and copy it to the person's clipboard. The broker asks
+	// such a client before the requester proved the code (docs/protocol.md
+	// section 7).
+	FeatureAttachPrompt = "attach-prompt"
+)
+
+// HasFeature reports whether a hello lists feature f.
+func (h Hello) HasFeature(f string) bool {
+	for _, x := range h.Features {
+		if x == f {
+			return true
+		}
+	}
+	return false
 }
 
 // HelloResult is the hello response.
@@ -288,7 +317,8 @@ type HelloResult struct {
 	Shared          bool   `json:"shared"`
 	// Admission is how the broker admitted a person or control
 	// connection: creator, code, code+approval (the code, then the
-	// attached person approved) or insecure.
+	// attached person approved), approval (the attached person approved
+	// and the guard vouches for the broker; no secret) or insecure.
 	Admission string `json:"admission,omitempty"`
 	// ServerProof is the broker's proof that it knows the secret the
 	// client proved (creator and code admission only).
@@ -372,6 +402,10 @@ type Program struct {
 	// Parent names the parent of an exception or outside program: the
 	// process that receives what it reads (gpg-agent for a pinentry).
 	Parent string `json:"parent,omitempty"`
+	// Root: a member of the foreground job runs with effective uid 0
+	// (sudo, su, a root shell): what is typed there runs as root. Read
+	// from /proc by the broker (issue #21).
+	Root bool `json:"root,omitempty"`
 }
 
 // Program trust levels (the lock colour).
@@ -410,6 +444,11 @@ type Shell struct {
 	// and /proc, not from what programs print. Nil from a broker that
 	// does not report it.
 	LineEditor *bool `json:"line_editor,omitempty"`
+	// Running is true between the command executed mark (C) and its
+	// finished mark (D): the last command has not ended, and ExitCode is
+	// nil (an exit code shown next to a running command was the previous
+	// command's). A hint, like the marks.
+	Running bool `json:"running,omitempty"`
 }
 
 // State is the session state object (docs/protocol.md section 8).
@@ -470,7 +509,19 @@ type AttachRequest struct {
 	Role     string   `json:"role"`
 	Started  string   `json:"started"`
 	Deadline string   `json:"deadline"`
+	// Kind tells what the requester has done so far: "" (it proved the
+	// reattach code), "code" (it has not: allowing it lets it in once it
+	// enters the code, which the attached client may copy to the
+	// clipboard for it) or "approval" (it has not and will not: the guard
+	// vouches for the broker to it, and allowing it admits it).
+	Kind string `json:"kind,omitempty"`
 }
+
+// Attach request kinds (AttachRequest.Kind).
+const (
+	AttachKindCode     = "code"
+	AttachKindApproval = "approval"
+)
 
 // Status is the person's view: the state plus person-only fields.
 type Status struct {

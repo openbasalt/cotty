@@ -27,8 +27,12 @@ type fakeBroker struct {
 	// challenge or a proof, as this admission kind (a forged listener,
 	// review N1).
 	admitWithout string
-	mu           sync.Mutex
-	received     []string
+	// approval answers a hello with auth "approval": "admit" (admission
+	// approval, no proof), "old" (an older broker: bad_request), "deny"
+	// (approval_denied); "" treats it like any hello.
+	approval string
+	mu       sync.Mutex
+	received []string
 }
 
 func (f *fakeBroker) serve(t *testing.T, ln net.Listener) {
@@ -51,6 +55,18 @@ func (f *fakeBroker) serve(t *testing.T, ln net.Listener) {
 		_ = json.Unmarshal(fr.Payload, &req)
 		var h proto.Hello
 		_ = json.Unmarshal(req.Args, &h)
+		if h.Auth == proto.AuthApproval && f.approval != "" {
+			switch f.approval {
+			case "admit":
+				_ = proto.WriteJSON(c, proto.Response{ID: req.ID, OK: true,
+					Result: proto.HelloResult{V: 1, Session: "s", Role: h.Role, Admission: proto.AuthApproval}})
+			case "old":
+				_ = proto.WriteJSON(c, proto.Response{ID: req.ID, Error: &proto.Error{Code: proto.ErrBadRequest, Message: `unknown auth "approval"`}})
+			default:
+				_ = proto.WriteJSON(c, proto.Response{ID: req.ID, Error: &proto.Error{Code: proto.ErrApprovalDenied}})
+			}
+			continue
+		}
 		if f.admitWithout != "" {
 			_ = proto.WriteJSON(c, proto.Response{ID: req.ID, OK: true,
 				Result: proto.HelloResult{V: 1, Session: "s", Role: h.Role, Admission: f.admitWithout}})
@@ -104,7 +120,7 @@ func noListenerCheck(t *testing.T) {
 func connectFake(sock string) error {
 	cl, _, err := Connect(ConnectOptions{Socket: sock, Session: "s",
 		Hello:      proto.Hello{Role: proto.RolePerson},
-		PromptCode: func(bool) (string, error) { return "K7Q2M-9XWZT", nil }})
+		PromptCode: func(CodePrompt) (string, error) { return "K7Q2M-9XWZT", nil }})
 	if cl != nil {
 		_ = cl.Close()
 	}
@@ -184,7 +200,7 @@ func TestConnectForgedAdmission(t *testing.T) {
 		asked := false
 		cl, _, err := Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{admitWithout: kind}), Session: "s",
 			Hello: proto.Hello{Role: proto.RolePerson},
-			PromptCode: func(bool) (string, error) {
+			PromptCode: func(CodePrompt) (string, error) {
 				asked = true
 				return "K7Q2M-9XWZT", nil
 			}})
@@ -247,7 +263,7 @@ func TestConnectVerifierGetsSession(t *testing.T) {
 	v := &recordingVerifier{}
 	cl, _, err := Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{code: "K7Q2M-9XWZT", honest: true}), Session: "s",
 		Hello: proto.Hello{Role: proto.RolePerson}, Verifier: v,
-		PromptCode: func(bool) (string, error) { return "K7Q2M-9XWZT", nil }})
+		PromptCode: func(CodePrompt) (string, error) { return "K7Q2M-9XWZT", nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +274,7 @@ func TestConnectVerifierGetsSession(t *testing.T) {
 	v = &recordingVerifier{err: errors.New("not the registered broker of this session")}
 	_, _, err = Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{code: "K7Q2M-9XWZT", honest: true}), Session: "s",
 		Hello: proto.Hello{Role: proto.RolePerson}, Verifier: v,
-		PromptCode: func(bool) (string, error) { t.Error("code asked after the guard refused"); return "", nil }})
+		PromptCode: func(CodePrompt) (string, error) { t.Error("code asked after the guard refused"); return "", nil }})
 	if !errors.Is(err, ErrNotBroker) {
 		t.Fatalf("refused by the guard, yet: %v", err)
 	}
@@ -271,14 +287,14 @@ func TestConnectDetached(t *testing.T) {
 	noListenerCheck(t)
 	cl, res, err := Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{admitWithout: proto.AuthDetached}), Session: "s",
 		Hello: proto.Hello{Role: proto.RoleControl}, Detached: true,
-		PromptCode: func(bool) (string, error) { t.Error("code asked on a detached admission"); return "", nil }})
+		PromptCode: func(CodePrompt) (string, error) { t.Error("code asked on a detached admission"); return "", nil }})
 	if err != nil || res.Admission != proto.AuthDetached {
 		t.Fatalf("detached admission refused: %v", err)
 	}
 	_ = cl.Close()
 	// Not asked for: refused like any admission without a proof.
 	_, _, err = Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{admitWithout: proto.AuthDetached}), Session: "s",
-		Hello: proto.Hello{Role: proto.RolePerson}, PromptCode: func(bool) (string, error) { return "K7Q2M-9XWZT", nil }})
+		Hello: proto.Hello{Role: proto.RolePerson}, PromptCode: func(CodePrompt) (string, error) { return "K7Q2M-9XWZT", nil }})
 	if !errors.Is(err, ErrNotBroker) {
 		t.Fatalf("detached admission accepted for an attach: %v", err)
 	}
@@ -292,7 +308,7 @@ func TestConnectDetached(t *testing.T) {
 	asked := false
 	cl, res, err = Connect(ConnectOptions{Socket: listenFake(t, &fakeBroker{code: "K7Q2M-9XWZT", honest: true}), Session: "s",
 		Hello: proto.Hello{Role: proto.RoleControl}, Detached: true,
-		PromptCode: func(bool) (string, error) { asked = true; return "K7Q2M-9XWZT", nil }})
+		PromptCode: func(CodePrompt) (string, error) { asked = true; return "K7Q2M-9XWZT", nil }})
 	if err != nil || !asked || res.Admission != "code" {
 		t.Fatalf("code path after a detached hello: asked %v, %+v, %v", asked, res, err)
 	}
@@ -326,5 +342,54 @@ func TestListenerOtherBinary(t *testing.T) {
 	e := &otherBinaryError{err}
 	if !errors.Is(e, ErrNotBroker) || !errors.Is(e, ErrOtherBinary) || strings.Contains(e.Error(), "not the session's broker") {
 		t.Errorf("wrapped: %v", e)
+	}
+}
+
+// TestConnectApproval: the attached person's approval alone admits a
+// client only when the guard vouched for the listener (a Verifier) and
+// the client asked for it; an older broker, or a refusal, falls back to
+// the code; without the guard the client never asks, and a listener that
+// claims an approval admission is refused (review N1).
+func TestConnectApproval(t *testing.T) {
+	noListenerCheck(t)
+	const code = "K7Q2M-9XWZT"
+	run := func(f *fakeBroker, v BrokerVerifier, approval bool) (proto.HelloResult, bool, error) {
+		asked := false
+		cl, res, err := Connect(ConnectOptions{Socket: listenFake(t, f), Session: "s",
+			Hello: proto.Hello{Role: proto.RolePerson}, Verifier: v, Approval: approval,
+			PromptCode: func(CodePrompt) (string, error) { asked = true; return code, nil }})
+		if cl != nil {
+			_ = cl.Close()
+		}
+		return res, asked, err
+	}
+	res, asked, err := run(&fakeBroker{code: code, honest: true, approval: "admit"}, &recordingVerifier{}, true)
+	if err != nil || asked || res.Admission != proto.AuthApproval {
+		t.Fatalf("guard and approval: %+v asked %v %v", res, asked, err)
+	}
+	for _, kind := range []string{"old", "deny"} {
+		res, asked, err = run(&fakeBroker{code: code, honest: true, approval: kind}, &recordingVerifier{}, true)
+		if err != nil || !asked || res.Admission != "code" {
+			t.Fatalf("%s: want the code path, got %+v asked %v %v", kind, res, asked, err)
+		}
+	}
+	// No guard: approval is never asked for.
+	f := &fakeBroker{code: code, honest: true, approval: "admit"}
+	res, asked, err = run(f, nil, true)
+	if err != nil || !asked || res.Admission != "code" {
+		t.Fatalf("no guard: %+v asked %v %v", res, asked, err)
+	}
+	f.mu.Lock()
+	for _, m := range f.received {
+		if strings.Contains(m, `"auth":"approval"`) {
+			t.Fatalf("approval asked without the guard: %s", m)
+		}
+	}
+	f.mu.Unlock()
+	// A listener that claims an approval the client did not ask for.
+	for _, v := range []BrokerVerifier{nil, &recordingVerifier{}} {
+		if _, _, err := run(&fakeBroker{admitWithout: proto.AuthApproval}, v, false); !errors.Is(err, ErrNotBroker) {
+			t.Fatalf("forged approval accepted (verifier %v): %v", v != nil, err)
+		}
 	}
 }

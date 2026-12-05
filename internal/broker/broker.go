@@ -126,7 +126,13 @@ type Broker struct {
 	shellUTF8 bool
 	ptsPath   string
 	ptsRdev   uint64
-	ln        *net.UnixListener
+	// ptsDev and ptsIno identify the session pts as a file: the devpts
+	// instance (superblock) it lives on and its inode. Its device number
+	// (ptsRdev) alone does not: another devpts instance (a confined
+	// agent's own /dev/pts) numbers its ptys from 0 too.
+	ptsDev uint64
+	ptsIno uint64
+	ln     *net.UnixListener
 	// agentLn serves the agent endpoint (paths.AgentSocket) while the
 	// session is shared; nil otherwise. Guarded by mu.
 	agentLn *net.UnixListener
@@ -234,6 +240,10 @@ type Broker struct {
 	codeLimits    map[codeLimitKey]*codeLimiter // wrong-code backoff per terminal and session
 	nconns        atomic.Int32
 	pendingAttach map[int64]*attachReq
+	// socketClaimed: the guard keeps the session socket for this broker
+	// (only it may bind, rename or remove there), so the guard can vouch
+	// for this broker to an attach client. Guarded by mu.
+	socketClaimed bool
 	nextReq       int64
 	sizeOwner     *conn
 	ended         bool
@@ -294,6 +304,15 @@ type Broker struct {
 type attachReq struct {
 	info proto.AttachRequest
 	ch   chan bool
+	// conn is the requester's connection.
+	conn *conn
+	// convert is closed when a request raised before the code (kind
+	// "code") becomes an ordinary one because its requester proved the
+	// code (approve takes it over); converted says so. Guarded by mu.
+	convert   chan struct{}
+	converted bool
+	// denied: the attached person refused it (kind "code"). Guarded by mu.
+	denied bool
 }
 
 // New prepares a broker; Run starts it.
@@ -476,6 +495,7 @@ func (b *Broker) startShell() error {
 	var st syscall.Stat_t
 	if syscall.Fstat(int(tty.Fd()), &st) == nil {
 		b.ptsRdev = st.Rdev
+		b.ptsDev, b.ptsIno = uint64(st.Dev), uint64(st.Ino)
 		b.holders = newHolderScanner(uint64(st.Dev), uint64(st.Ino))
 	}
 	_ = tty.Close()
@@ -573,6 +593,9 @@ func (b *Broker) listen() error {
 			_ = ln.Close()
 			return fmt.Errorf("cotty-guard refused to keep the session socket: %w", err)
 		}
+		b.mu.Lock()
+		b.socketClaimed = true
+		b.mu.Unlock()
 	}
 	if b.shared {
 		b.mu.Lock()
@@ -1108,7 +1131,7 @@ func sameJob(a, b *proto.Program) bool {
 		return a == b
 	}
 	return a.PID == b.PID && a.Name == b.Name && a.Exe == b.Exe && a.Trust == b.Trust &&
-		a.AgentStarted == b.AgentStarted && a.SetuidRoot == b.SetuidRoot
+		a.AgentStarted == b.AgentStarted && a.SetuidRoot == b.SetuidRoot && a.Root == b.Root
 }
 
 // openAgentWindowLocked starts marking new foreground jobs as started by
@@ -1712,7 +1735,8 @@ func (b *Broker) liveStateLocked() proto.State {
 	integ, atPrompt, last, exit, marks := b.model.ShellState()
 	last, _ = b.masker.MaskText(last)
 	editor := b.lineEditorLocked(b.readTTYNow())
-	shell := proto.Shell{Integration: integ, AtPrompt: atPrompt, LastCommand: last, ExitCode: exit, Marks: marks, LineEditor: &editor}
+	shell := proto.Shell{Integration: integ, AtPrompt: atPrompt, LastCommand: last, ExitCode: exit, Marks: marks, LineEditor: &editor,
+		Running: b.model.ShellRunning()}
 	s := proto.State{
 		Session:               b.cfg.Name,
 		Keyboard:              proto.KeyboardFree,

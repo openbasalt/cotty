@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/openbasalt/cotty/internal/harden"
+	"github.com/openbasalt/cotty/internal/peer"
 	"github.com/openbasalt/cotty/internal/proto"
 )
 
@@ -41,6 +42,9 @@ type Options struct {
 	Verifier BrokerVerifier
 	// Insecure accepts a -dev-insecure broker (admission without secret).
 	Insecure bool
+	// CodeOnly never asks the attached person to approve without the
+	// reattach code (cotty attach --code).
+	CodeOnly bool
 	In       *os.File // the person's terminal input (stdin)
 	Out      *os.File // the person's terminal output (stdout)
 	Client   string
@@ -88,7 +92,8 @@ func Run(opts Options) (Result, error) {
 		return Result{}, err
 	}
 	a := &client{opts: opts, cl: cl, rows: rows, cols: cols, filter: newFilter(rows - 1),
-		session: hello.Session, msgs: make(chan string, 8), term: opts.Out}
+		session: hello.Session, msgs: make(chan string, 8), term: opts.Out,
+		codes: make(chan fetchedCode, 4), clip: detectClipboard(os.Getenv)}
 	a.emu = newLocalEmu(cols, rows-1)
 	a.status.Shared, a.status.Assurance = hello.Shared, hello.Assurance
 	// The terminal is restored on every way out, a panic included (the
@@ -106,41 +111,197 @@ func Run(opts Options) (Result, error) {
 
 func connect(opts Options, rows, cols int) (*proto.Client, proto.HelloResult, error) {
 	return Connect(ConnectOptions{Socket: opts.Socket, Session: opts.Session,
-		Hello:        proto.Hello{Role: proto.RolePerson, Client: opts.Client, Rows: rows, Cols: cols},
+		Hello: proto.Hello{Role: proto.RolePerson, Client: opts.Client, Rows: rows, Cols: cols,
+			Features: []string{proto.FeatureAttachPrompt}},
 		CreatorToken: opts.CreatorToken, BrokerPID: opts.BrokerPID, Verifier: opts.Verifier,
-		PromptCode: PromptCode, Insecure: opts.Insecure, Harden: harden.Process,
+		PromptCode: PromptCode, Insecure: opts.Insecure, Harden: harden.Process, Approval: !opts.CodeOnly,
 		Waiting: func() {
-			fmt.Fprintf(os.Stderr, "cotty: code accepted; waiting for the attached person to approve (^] a in their client)\r\n")
+			fmt.Fprintf(os.Stderr, "cotty: code accepted; waiting for the attached person to allow this terminal (y in their terminal, or ^] a)\r\n")
+		},
+		ApprovalWaiting: func() {
+			me := ""
+			if name := ownTTY(); name != "" {
+				me = " (it names this terminal, " + name + ")"
+			}
+			fmt.Fprintf(os.Stderr, "cotty: a person is attached to %s; that terminal now asks whether to let this one in%s: press y there "+
+				"(n refuses; the reattach code is asked for here if nobody answers)\r\n", opts.Session, me)
 		}})
 }
 
+// ownTTY names this process's controlling terminal the way the broker
+// names a requester's in an attach request ("pts/7"), "" when unknown.
+func ownTTY() string {
+	st, err := peer.ReadStat(os.Getpid())
+	if err != nil || st.TTYNr == 0 {
+		return ""
+	}
+	return peer.TTYName(st.TTYNr)
+}
+
+// ErrCodeCancelled is returned by PromptCode when the person cancels the
+// code prompt (Esc, or Backspace on the empty field).
+var ErrCodeCancelled = errors.New("cancelled")
+
+// ErrAttachRefused is returned by PromptCode when the attached person
+// refused this attach (or the broker closed the connection).
+var ErrAttachRefused = errors.New("refused in the attached terminal")
+
 // PromptCode reads the reattach code from the controlling terminal with
 // echo off (it is never taken from argv or the environment, where other
-// processes of the user could read it).
-func PromptCode(wrong bool) (string, error) {
+// processes of the user could read it). The field shows a '*' per
+// character; Esc, or Backspace on the empty field, cancels
+// (ErrCodeCancelled); Ctrl-U clears it. When the attached person was
+// asked (p.Asked), the prompt says so and shows their answer as it comes.
+func PromptCode(p CodePrompt) (string, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
 		return "", fmt.Errorf("no terminal to ask for the reattach code: %w", err)
 	}
 	defer tty.Close()
-	if wrong {
-		fmt.Fprintln(tty, "cotty: wrong code (a session cannot be reattached without its code; if it is lost, `cotty kill NAME` "+
-			"ends the session while nobody is attached to it)")
+	if p.Wrong {
+		fmt.Fprint(tty, "cotty: wrong code (a session cannot be reattached without its code; if it is lost, `cotty kill NAME` "+
+			"ends the session while nobody is attached to it)\r\n")
 	}
-	fmt.Fprint(tty, "Reattach code (shown at detach, or with ^] c in an attached client): ")
-	old, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
-	if err == nil {
-		t := *old
-		t.Lflag &^= unix.ECHO
-		_ = unix.IoctlSetTermios(int(tty.Fd()), unix.TCSETS, &t)
-		defer func() { _ = unix.IoctlSetTermios(int(tty.Fd()), unix.TCSETS, old) }()
+	if p.Asked && !p.Wrong {
+		me := ""
+		if name := ownTTY(); name != "" {
+			// The request there names this terminal: the person can tell
+			// it from one they did not start.
+			me = " (it names this terminal, " + name + ")"
+		}
+		fmt.Fprint(tty, "cotty: a person is attached to this session. That terminal now asks whether to let this one in"+me+":\r\n"+
+			"  press y there to allow it; that also copies the code to the clipboard. Then paste or type it here.\r\n")
 	}
-	line, err := bufio.NewReader(tty).ReadString('\n')
-	fmt.Fprintln(tty)
-	if err != nil && line == "" {
-		return "", err
+	const prompt = "Reattach code (shown at detach, or with ^] c in an attached client; Esc cancels): "
+	fd := int(tty.Fd())
+	old, terr := unix.IoctlGetTermios(fd, unix.TCGETS)
+	if terr != nil {
+		// Not a terminal we can set up: a plain line, echo as it is.
+		fmt.Fprint(tty, prompt)
+		line, err := bufio.NewReader(tty).ReadString('\n')
+		fmt.Fprintln(tty)
+		if err != nil && line == "" {
+			return "", err
+		}
+		return strings.TrimSpace(line), nil
 	}
-	return strings.TrimSpace(line), nil
+	t := *old
+	// Byte by byte without echo; signals stay (Ctrl-C ends cotty).
+	t.Lflag &^= unix.ECHO | unix.ICANON
+	t.Cc[unix.VMIN], t.Cc[unix.VTIME] = 1, 0
+	_ = unix.IoctlSetTermios(fd, unix.TCSETS, &t)
+	defer func() { _ = unix.IoctlSetTermios(fd, unix.TCSETS, old) }()
+	f := &codeField{}
+	defer f.wipe()
+	fmt.Fprint(tty, prompt)
+	draw := func() { fmt.Fprint(tty, "\r\x1b[2K"+prompt+strings.Repeat("*", len(f.buf))) }
+	note := func(msg string) {
+		fmt.Fprint(tty, "\r\x1b[2K"+msg+"\r\n")
+		draw()
+	}
+	buf := make([]byte, 64)
+	defer clear(buf)
+	for {
+		select {
+		case ok := <-p.Answers:
+			if !ok {
+				fmt.Fprint(tty, "\r\n")
+				return "", ErrAttachRefused
+			}
+			note("cotty: allowed in the attached terminal; paste the code (it is on the clipboard if that terminal supports OSC 52) or type it")
+		case <-p.Gone:
+			fmt.Fprint(tty, "\r\n")
+			return "", ErrAttachRefused
+		default:
+		}
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, perr := unix.Poll(fds, 200)
+		if perr != nil && !errors.Is(perr, unix.EINTR) {
+			return "", perr
+		}
+		if n <= 0 {
+			continue
+		}
+		k, rerr := unix.Read(fd, buf)
+		if rerr != nil {
+			if errors.Is(rerr, unix.EINTR) || errors.Is(rerr, unix.EAGAIN) {
+				continue
+			}
+			return "", rerr
+		}
+		if k == 0 {
+			return "", io.EOF
+		}
+		done, cancelled := f.feed(buf[:k])
+		clear(buf[:k])
+		switch {
+		case cancelled:
+			fmt.Fprint(tty, "\r\n")
+			return "", ErrCodeCancelled
+		case done:
+			fmt.Fprint(tty, "\r\n")
+			return string(f.buf), nil
+		}
+		draw()
+	}
+}
+
+// codeField edits the reattach code typed at the prompt. It ignores
+// escape sequences (arrow keys, bracketed paste markers): a lone Esc
+// cancels, an Esc that starts a sequence in the same read does not.
+type codeField struct {
+	buf []byte
+	// seq: inside an escape sequence (CSI or SS3) that continues in the
+	// next read.
+	seq byte
+}
+
+// maxCodeField bounds the field (a code is 11 characters with its dash).
+const maxCodeField = 64
+
+// feed applies one read; done means Enter, cancelled means Esc or
+// Backspace on the empty field.
+func (f *codeField) feed(p []byte) (done, cancelled bool) {
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if f.seq != 0 {
+			// CSI ends with a byte in 0x40..0x7e; SS3 with the next byte.
+			if f.seq == 'O' || (c >= 0x40 && c <= 0x7e) {
+				f.seq = 0
+			}
+			continue
+		}
+		switch {
+		case c == 0x1b:
+			if i+1 < len(p) && (p[i+1] == '[' || p[i+1] == 'O') {
+				f.seq = p[i+1]
+				i++
+				continue
+			}
+			return false, true
+		case c == '\r' || c == '\n':
+			return true, false
+		case c == 0x7f || c == 0x08:
+			if len(f.buf) == 0 {
+				return false, true
+			}
+			f.buf[len(f.buf)-1] = 0
+			f.buf = f.buf[:len(f.buf)-1]
+		case c == 0x15: // Ctrl-U
+			clear(f.buf)
+			f.buf = f.buf[:0]
+		case c >= 0x20 && c < 0x7f:
+			if len(f.buf) < maxCodeField {
+				f.buf = append(f.buf, c)
+			}
+		}
+	}
+	return false, false
+}
+
+func (f *codeField) wipe() {
+	clear(f.buf[:cap(f.buf)])
+	f.buf = nil
 }
 
 type client struct {
@@ -166,6 +327,29 @@ type client struct {
 	// resizes carries the latest session size to resizeSender (one slot:
 	// a newer size replaces one not sent yet).
 	resizes chan [2]int
+	// ov is the overlay shown over the session (nil: none); overlay.go.
+	ov *overlay
+	// codes carries reattach codes fetched for an overlay.
+	codes chan fetchedCode
+	// copyOut is an OSC 52 copy waiting to be written to the person's
+	// terminal (between the program's sequences); wiped once written.
+	copyOut []byte
+	// clip is what the client believes about the terminal's clipboard.
+	clip clipSupport
+	// closedReq holds the attach requests this client closed (answered,
+	// or timed out on screen), so they are not shown again.
+	closedReq map[int64]bool
+	// answer and sendData replace the broker calls in tests (nil: the
+	// broker).
+	answer   func(id int64, accept bool)
+	sendData func(p []byte)
+}
+
+// fetchedCode is a reattach code the client asked for: for the code
+// overlay (req 0) or for the attach request req.
+type fetchedCode struct {
+	req  int64
+	code []byte
 }
 
 // inputState follows the person's input across reads.
@@ -260,9 +444,15 @@ func (a *client) loop() (Result, error) {
 				var st proto.Status
 				if json.Unmarshal(ev.Data, &st) == nil {
 					a.status = st
+					a.requestGone()
 				}
 			case proto.EventAttachRequest:
-				a.note("attach request: ^] a allows, ^] x denies", 10*time.Second)
+				var r proto.AttachRequest
+				if json.Unmarshal(ev.Data, &r) == nil && r.ID > 0 {
+					a.showRequest(r, time.Now())
+				} else {
+					a.note("attach request: ^] a allows, ^] x denies", 10*time.Second)
+				}
 			case proto.EventEnded:
 				var e struct {
 					ExitCode int `json:"exit_code"`
@@ -296,12 +486,16 @@ func (a *client) loop() (Result, error) {
 		case m := <-a.msgs:
 			a.note(m, 6*time.Second)
 			schedule(5 * time.Millisecond)
+		case fc := <-a.codes:
+			a.gotCode(fc, time.Now())
+			schedule(5 * time.Millisecond)
 		case <-winch:
 			if r, c, err := termSize(a.opts.Out); err == nil && r >= 3 && c >= 10 {
 				a.resize(r, c)
 			}
 			schedule(30 * time.Millisecond)
 		case <-tick.C:
+			a.tickOverlay(time.Now())
 			schedule(5 * time.Millisecond)
 		case <-term:
 			return Result{}, errors.New("terminated")
@@ -373,6 +567,13 @@ func (a *client) redraw(now time.Time) bool {
 		a.write(abort)
 	}
 	a.busySince = time.Time{}
+	if len(a.copyOut) > 0 {
+		// Between the program's sequences: the OSC 52 copy goes to the
+		// person's terminal only.
+		a.write(a.copyOut)
+		clear(a.copyOut)
+		a.copyOut = nil
+	}
 	if a.repaint {
 		a.repaint = false
 		a.write(a.repaintBytes())
@@ -394,7 +595,9 @@ func (a *client) output(p []byte) {
 	case a.repaint:
 		a.repaint = false
 		out = append(out, a.repaintBytes()...)
-	case touched:
+	case touched || a.ov != nil:
+		// The overlay is drawn again after any output: the program may
+		// have written where it is.
 		out = append(out, a.statusBytes()...)
 	}
 	a.write(out)
@@ -406,6 +609,13 @@ func (a *client) output(p []byte) {
 // holding keystrokes is wiped on every path.
 func (a *client) input(p []byte, now time.Time) (Result, bool) {
 	defer clear(p)
+	if a.ov != nil {
+		// While the overlay is shown every key is its own: nothing reaches
+		// the session, and pasted text answers nothing (overlay.key).
+		a.in.prefix, a.ui.prefix = false, false
+		a.overlayKey(p, now)
+		return Result{}, false
+	}
 	in := &a.in
 	if in.paste && now.Sub(in.last) > pasteTimeout {
 		in.paste = false
@@ -414,7 +624,11 @@ func (a *client) input(p []byte, now time.Time) (Result, bool) {
 	var fwd []byte
 	flush := func() {
 		if len(fwd) > 0 {
-			_ = a.cl.SendData(fwd)
+			if a.sendData != nil {
+				a.sendData(fwd)
+			} else {
+				_ = a.cl.SendData(fwd)
+			}
 		}
 		clear(fwd)
 		fwd = fwd[:0]
@@ -519,14 +733,8 @@ func (a *client) hotkey(c byte) (Result, bool) {
 		}
 		a.call("share", map[string]bool{"on": on}, msg)
 	case 'c':
-		go func() {
-			var r struct {
-				Code string `json:"code"`
-			}
-			if err := a.cl.Call(context.Background(), "code", nil, &r); err == nil {
-				a.msgs <- "reattach code: " + r.Code
-			}
-		}()
+		// The code is shown in the overlay, never on the status line.
+		a.fetchCode(0)
 	case 'd':
 		var r struct {
 			Code string `json:"code"`
@@ -536,7 +744,7 @@ func (a *client) hotkey(c byte) (Result, bool) {
 		_ = a.cl.Call(ctx, "detach", nil, &r)
 		return Result{Detached: true, Code: r.Code}, true
 	case '?', 'h':
-		a.note("^] then: k keyboard, p private, y/n confirm, a/x attach request, s share, c code, d detach, ^] literal", 8*time.Second)
+		a.note("^] then: k keyboard, p private, y/n confirm, a/x attach request, s share, c code (y copies it), d detach, ^] literal", 8*time.Second)
 	default:
 		a.note("unknown hotkey (^] ? for help)", 3*time.Second)
 	}
@@ -552,7 +760,15 @@ func (a *client) drawStatus() {
 // statusBytes renders the status line draw (statusDraw).
 func (a *client) statusBytes() []byte {
 	x, y, visible := a.emu.cursor()
-	return statusDraw(a.filter, a.statusLine(), a.rows, x, y, visible)
+	return drawEnvelope(a.filter, statusRow(a.statusLine(), a.rows)+a.overlayDraw(), x, y, visible)
+}
+
+// overlayDraw renders the overlay, if one is shown.
+func (a *client) overlayDraw() string {
+	if a.ov == nil {
+		return ""
+	}
+	return a.ov.render(a.rows, a.cols, time.Now())
 }
 
 // statusLine renders the status line for the terminal's width.
@@ -572,6 +788,7 @@ func (a *client) repaintBytes() []byte {
 		b.WriteString(a.emu.row(row))
 	}
 	b.WriteString(statusRow(a.statusLine(), a.rows))
+	b.WriteString(a.overlayDraw())
 	x, y, visible := a.emu.cursor()
 	return drawEnvelope(a.filter, b.String(), x, y, visible)
 }
@@ -638,6 +855,9 @@ func drawEnvelope(f *filter, body string, x, y int, visible bool) []byte {
 
 // cleanup leaves the person's terminal usable.
 func (a *client) cleanup() {
+	a.ov.wipe()
+	a.ov = nil
+	clear(a.copyOut)
 	var b strings.Builder
 	b.WriteString("\x1b[r\x1b[0m")
 	if a.emu.alt() {

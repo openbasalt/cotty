@@ -2,6 +2,7 @@ package attach
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -78,11 +79,20 @@ type ConnectOptions struct {
 	BrokerPID int
 	// Verifier is the guard's broker check (nil: consistency checks only).
 	Verifier BrokerVerifier
-	// PromptCode asks the person for the reattach code; wrong is true after
-	// a wrong code.
-	PromptCode func(wrong bool) (string, error)
+	// PromptCode asks the person for the reattach code (CodePrompt says
+	// why and what the attached person was asked).
+	PromptCode func(CodePrompt) (string, error)
 	// Waiting is called once if admission takes a while (approval).
 	Waiting func()
+	// Approval, for a person connection: when the guard vouches for the
+	// listener (Verifier set), first ask to be admitted by the attached
+	// person's approval alone (proto.AuthApproval). Without the guard it
+	// does nothing: only a proven secret tells the client that it reached
+	// the session's broker.
+	Approval bool
+	// ApprovalWaiting is called once when the broker waits for the
+	// attached person's approval without the code.
+	ApprovalWaiting func()
 	// Harden, when set, is called once before the person is asked for the
 	// reattach code: the process that holds the typed code must not be
 	// dumpable from then on. It cannot run before the first hello: the
@@ -100,6 +110,20 @@ type ConnectOptions struct {
 	// proven on such an admission, so the caller must send nothing on the
 	// connection but the kill.
 	Detached bool
+}
+
+// CodePrompt is what Connect tells PromptCode.
+type CodePrompt struct {
+	// Wrong: the code entered before was wrong.
+	Wrong bool
+	// Asked: the broker showed this attach to the attached person, who
+	// can allow it there and copy the code to the clipboard.
+	Asked bool
+	// Answers carries that person's answer (true: allowed) when Asked.
+	Answers <-chan bool
+	// Gone is closed when the connection to the broker ends (after a
+	// refusal the broker closes it): the prompt should stop then.
+	Gone <-chan struct{}
 }
 
 // ErrNotBroker is wrapped by Connect when the listener fails a check.
@@ -155,11 +179,17 @@ func Connect(o ConnectOptions) (*proto.Client, proto.HelloResult, error) {
 	}
 	h := o.Hello
 	h.Auth, h.Proof, h.Nonce = "", "", proto.NewNonce()
+	askApproval := false
 	switch {
 	case o.CreatorToken != "":
 		h.Auth = proto.AuthCreator
 	case o.Detached:
 		h.Auth = proto.AuthDetached
+	case o.Approval && o.Verifier != nil && h.Role == proto.RolePerson && !o.Insecure:
+		// The guard vouched for the listener: the attached person's
+		// approval alone may admit this client. A broker that cannot admit
+		// that way asks for the code instead.
+		h.Auth, askApproval = proto.AuthApproval, true
 	case !o.Insecure:
 		// Ask for the code challenge: the broker must prove the code back.
 		h.Auth = proto.AuthCode
@@ -170,6 +200,9 @@ func Connect(o ConnectOptions) (*proto.Client, proto.HelloResult, error) {
 			// After the code: an attached person may have to approve.
 			waiting = time.AfterFunc(700*time.Millisecond, o.Waiting)
 		}
+		if o.ApprovalWaiting != nil && h.Auth == proto.AuthApproval {
+			waiting = time.AfterFunc(300*time.Millisecond, o.ApprovalWaiting)
+		}
 		res, err := cl.Hello(context.Background(), h)
 		if waiting != nil {
 			waiting.Stop()
@@ -179,14 +212,28 @@ func Connect(o ConnectOptions) (*proto.Client, proto.HelloResult, error) {
 	res, err := hello()
 	var key, tr []byte
 	defer func() { clear(key) }()
+	answers, stopAnswers := attachAnswers(cl)
+	defer stopAnswers()
 	for attempt := 0; ; attempt++ {
 		if err == nil {
-			if aerr := checkAdmission(o, res, key, tr); aerr != nil {
+			if aerr := checkAdmission(o, res, key, tr, askApproval); aerr != nil {
 				return fail(aerr)
 			}
 			return cl, res, nil
 		}
 		var pe *proto.Error
+		if h.Auth == proto.AuthApproval && attempt < 4 && errors.As(err, &pe) && pe.Challenge == nil &&
+			(pe.Code == proto.ErrBadRequest || pe.Code == proto.ErrApprovalDenied || pe.Code == proto.ErrApprovalUnavailable) {
+			// An older broker (no approval admission), or the attached
+			// person refused or did not answer: the code, as always.
+			if pe.Code != proto.ErrBadRequest {
+				fmt.Fprintf(os.Stderr, "cotty: not allowed from the attached terminal (%s); the reattach code is needed\r\n", pe.Code)
+			}
+			h.Auth, h.Proof, h.Nonce = proto.AuthCode, "", proto.NewNonce()
+			askApproval = false
+			res, err = hello()
+			continue
+		}
 		if attempt >= 4 || !errors.As(err, &pe) || pe.Challenge == nil ||
 			(pe.Code != proto.ErrCodeRequired && pe.Code != proto.ErrCodeInvalid) {
 			return fail(err)
@@ -215,7 +262,8 @@ func Connect(o ConnectOptions) (*proto.Client, proto.HelloResult, error) {
 					return fail(herr)
 				}
 			}
-			code, perr := o.PromptCode(pe.Code == proto.ErrCodeInvalid)
+			code, perr := o.PromptCode(CodePrompt{Wrong: pe.Code == proto.ErrCodeInvalid, Asked: ch.Asked,
+				Answers: answers, Gone: cl.Done()})
 			if perr != nil {
 				return fail(perr)
 			}
@@ -225,6 +273,7 @@ func Connect(o ConnectOptions) (*proto.Client, proto.HelloResult, error) {
 			return fail(fmt.Errorf("%w: unknown challenge %q", ErrNotBroker, ch.Kind))
 		}
 		h.Auth, h.Nonce = ch.Kind, proto.NewNonce()
+		askApproval = false
 		tr = proto.Transcript(ch.Kind, h.Role, o.Session, h.Nonce, ch.Nonce, os.Getpid(), pid)
 		h.Proof = proto.Proof(key, proto.SideClient, tr)
 		res, err = hello()
@@ -236,8 +285,14 @@ func Connect(o ConnectOptions) (*proto.Client, proto.HelloResult, error) {
 // client proved (key, over transcript tr), and with a creator token it
 // must be a creator admission. The only exception is an insecure
 // admission the caller asked for (ConnectOptions.Insecure).
-func checkAdmission(o ConnectOptions, res proto.HelloResult, key, tr []byte) error {
+func checkAdmission(o ConnectOptions, res proto.HelloResult, key, tr []byte, askedApproval bool) error {
 	if key == nil {
+		if askedApproval && o.Verifier != nil && o.CreatorToken == "" && res.Admission == proto.AuthApproval {
+			// No secret was proven: what tells this client that the
+			// listener is the session's broker is the guard's word on it
+			// (Verifier, before the hello), the only reason it asked.
+			return nil
+		}
 		if o.Insecure && o.CreatorToken == "" && res.Admission == "insecure" {
 			return nil
 		}
@@ -275,6 +330,44 @@ func authName(kind string) string {
 		return "creator token"
 	}
 	return "reattach code"
+}
+
+// attachAnswers forwards the attached person's answers to this client's
+// attach request (proto.EventAttachAnswer, sent before admission) while
+// Connect runs.
+func attachAnswers(cl *proto.Client) (<-chan bool, func()) {
+	out := make(chan bool, 2)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case ev, ok := <-cl.Events():
+				if !ok {
+					return
+				}
+				if ev.Event != proto.EventAttachAnswer {
+					continue
+				}
+				var a struct {
+					Accepted bool `json:"accepted"`
+				}
+				if json.Unmarshal(ev.Data, &a) == nil {
+					select {
+					case out <- a.Accepted:
+					default:
+					}
+				}
+			}
+		}
+	}()
+	return out, func() {
+		close(stop)
+		<-done
+	}
 }
 
 func hexBytes(s string) ([]byte, error) {

@@ -192,6 +192,9 @@ func describeJob(pgid, sid, uid int) (*proto.Program, []*proto.Program) {
 		if m.PID == pgid {
 			leader = m
 		}
+		if m.Root {
+			job.Root = true
+		}
 		if m.Trust != proto.TrustSystem && job.Trust == proto.TrustSystem {
 			job.Trust = proto.TrustOther
 			job.Exe = m.Exe
@@ -265,6 +268,9 @@ func describeProgram(pid, uid int) *proto.Program {
 	}
 	p := &proto.Program{PID: pid, Name: st.Comm, Trust: proto.TrustOther}
 	ruid, euid := statusUIDs(pid)
+	// What is typed to a process with effective uid 0 runs as root (issue
+	// #21): the person's status line says so, and agents' state too.
+	p.Root = euid == 0
 	exe, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
 	if err == nil {
 		p.Exe = strings.TrimSuffix(exe, " (deleted)")

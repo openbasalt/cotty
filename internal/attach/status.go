@@ -20,6 +20,11 @@ const (
 	sgrAlert   = "\x1b[0;1;97;41m"
 	sgrAsk     = "\x1b[0;1;30;43m"
 	sgrDim     = "\x1b[0;38;5;245;48;5;236m"
+	// sgrRoot marks a foreground job that runs as root (issue #21), and
+	// sgrRootBar is the rest of the line meanwhile: the whole line turns
+	// red, and the word ROOT says it without colour.
+	sgrRoot    = "\x1b[0;1;4;97;41m"
+	sgrRootBar = "\x1b[0;97;41m"
 )
 
 // segment is one piece of the status line.
@@ -84,8 +89,22 @@ func statusSegments(st proto.Status, ui uiState) []segment {
 			parents(r.Chain)+" (^] a allow, ^] x deny)"+more+" ",
 			" attach request (^] a / ^] x)"+more+" ")
 	}
-	segs = append(segs, segment{sgr: sgrBar, text: " cotty:" + clip(ui.session, 24) + " ",
+	root := st.Foreground != nil && st.Foreground.Root
+	bar := sgrBar
+	if root {
+		bar = sgrRootBar
+	}
+	segs = append(segs, segment{sgr: bar, text: " cotty:" + clip(ui.session, 24) + " ",
 		short: " cotty:" + clip(ui.session, 12) + " ", prio: prioMust, name: true})
+	if root {
+		// What is typed now runs as root: said in words (monochrome
+		// terminals) and by the colour of the whole line.
+		name := clip(st.Foreground.Name, 24)
+		if name == "" {
+			name = "?"
+		}
+		add(prioMust, sgrRoot, " # ROOT: "+name+" ", " # ROOT ")
+	}
 	if st.SecretInput == proto.SecretActive && st.SecretProgram != nil {
 		p := st.SecretProgram
 		name := clip(p.Name, 24)
@@ -260,7 +279,13 @@ func renderStatus(segs []segment, width int) string {
 	if right != nil {
 		pad -= cells(right.text)
 	}
-	b.WriteString(sgrBar)
+	fill := sgrBar
+	for _, sg := range segs {
+		if sg.sgr == sgrRoot {
+			fill = sgrRootBar
+		}
+	}
+	b.WriteString(fill)
 	b.WriteString(strings.Repeat(" ", max(pad, 0)))
 	if right != nil {
 		b.WriteString(right.sgr)

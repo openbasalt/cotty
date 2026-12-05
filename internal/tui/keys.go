@@ -179,7 +179,8 @@ func (m *Model) keyList(k Key) Action {
 			// The broker gives the code only to the client that detaches
 			// and to an attached client: the manager never holds one.
 			m.Message = "the reattach code of " + s.Name + " is shown when you detach (also from here) and with ^] c " +
-				"in an attached client; with nobody attached, e ends the session without it"
+				"in an attached client (y there copies it); attaching while a person is attached asks that client to " +
+				"let you in; with nobody attached, e ends the session without it"
 		}
 	case k.Rune == 'g':
 		if ok {
