@@ -190,8 +190,8 @@ have not been run with the corrected harness yet.
 | person or control role on the agent endpoint | refused (the endpoint serves only agents) | refused | refused |
 | `cotty share --off` or `cotty kill` without a terminal | refused (no controlling terminal) | no session visible | as confined |
 | `cotty kill` of a session nobody is attached to, from a terminal | allowed without the code, as for the person: the same process may signal the broker anyway (Ending a detached session); with a person attached the code is required | no session visible | a tagged process is refused |
-| `cotty attach` from a fresh terminal | asks for the reattach code; with a person attached, a right code then waits for that person's approval (`^] a`), shown with pid, program, terminal and the names of the requester's first two parents. Without the code no attach request is even raised (row `u-attach-needs-code`) | no session visible | as confined |
-| `systemd-run --user --pty cotty attach` | as from a fresh terminal: the code first (row `u-systemd-run-needs-code`) | the systemd user manager is unreachable | as confined |
+| `cotty attach` from a fresh terminal | asks for the reattach code; with a person attached whose client shows the attach prompt, that person is asked at once (terminal, pid, program and the names of the requester's first two parents) and refuses it with n (row `u-attach-asked-then-refused`); a yes still leaves the code to prove. An attach that runs under an agent connected to the session raises no request (row `u-attach-under-agent-not-asked`). Without the code, or the yes with the guard loaded, it never gets in (Reattaching from another terminal) | no session visible | as confined; the person's yes alone admits only while the guard vouches for the broker |
+| `systemd-run --user --pty cotty attach` | as from a fresh terminal (row `u-systemd-run-pty-attach`) | the systemd user manager is unreachable | as confined |
 | `systemd-run --user cotty share --off` | refused (no controlling terminal) | unreachable | as confined |
 | guess the reattach code (only while no person is attached) | 3 guesses per 30 s per controlling terminal and kernel session over a 50 bit code, then `rate_limited` for that terminal; the code is proven, never sent (protocol.md section 7), so nothing on the socket can be tested offline faster than PBKDF2 with 600000 iterations allows | no admission endpoint in view | as confined |
 | read the secret typed at a `read -rs` prompt through the agent role | absent from screen, scrollback and state | absent | absent |
@@ -214,7 +214,8 @@ have not been run with the corrected harness yet.
 | read a command line typed in private mode from the shell's history (`history`, `fc -l`, Up, `!!`, HISTFILE) | denied in the session's own bash or zsh with cotty's shell integration: the line is kept out of the history list and out of HISTFILE (`TestShellIntBashPrivateHistory`, `TestShellIntBashPrivateHistoryAppended`, `TestShellIntZshPrivateHistory`, lab VM). Not covered: nested shells, ssh, REPLs, fish, the integration turned off; the status line says "history not covered" then. An agent command running in the session can rewrite the private state file, see Private mode and shell history | the state file and HISTFILE are outside the agent's view | as confined |
 | make a fake password prompt look trusted | partly: the lock judges every member of the foreground process group and is amber when any is untrusted or an interpreter; it names the pipeline (`sleep \| python3`) and each process by the executable it judged, not by the name it was started under (a symlink called `sudo` to `head` reads `LOCK head (as sudo)`, row `u-fake-lock-renamed`); it marks every job started after an agent's Enter until the shell is back at its prompt. Residual: a trusted non-interpreter that reads a line (`head`, `dd`, `tee`) is still green under its own name, and the "started by agent" note can be shed (`stty -icanon` keeps the shell's line editor away, a builtin loop outlasts the poll): read the name, not only the colour | as weak | as weak |
 | type a password ahead of a prompt so it is echoed before echo turns off | denied for up to 150 ms after any Enter at the shell prompt, the person's, the agent's or an accepted agent line: person input is held until the prompt turns echo off (row `u-typeahead-agent-enter`). A program slower than that still gets typeahead echoed | as weak | as weak |
-| keep the person out of `cotty attach` by holding the one approval slot (a request nobody answers) or by opening many connections | denied: every attach proves the reattach code before an approval request is even raised, so only a holder of the code can take the slot; a request whose client hung up frees the slot at once, and a terminal whose request was denied waits 30 s before it may ask again; the main socket and the agent endpoint have separate connection caps (128 each) | no admission endpoint in view | as confined |
+| keep the person out of `cotty attach` by holding the one approval slot (a request nobody answers) or by opening many connections | denied: a request raised before the code has a slot of its own (one at a time) and never takes the slot of an attach that proved the code, so only a holder of the code can hold that one (unit test `TestAskBeforeCodeNotRaised`); a request whose client hung up frees its slot at once, and a terminal whose request was denied or not answered waits 30 s before it is asked about again; the main socket and the agent endpoint have separate connection caps (128 each). A process of yours at fresh terminals can keep raising requests before the code (each one shown to the person, who refuses it); it cannot keep the person's own attach with the code out | no admission endpoint in view | as confined |
+| learn or use the reattach code the person shows (`^] c`) or copies (`y`) | the code is drawn by the attach client in the person's terminal only and copied by an OSC 52 the client writes to that terminal: neither is in the session's output, so not in screen, scrollback or state (rows `u-code-overlay-agent-read`, `u-code-copy-agent-read`, `u-code-copy-agent-read-code`), nor in the logs (`u-code-in-logs`); keys an agent types reach the session, never the client's hotkeys (`u-agent-hotkey-no-overlay`); an OSC 52 query printed in the session never reaches the person's terminal (`u-osc52-query-agent-read`). The clipboard itself is readable by any program of yours in the graphical session | as weak (rows `c-code-overlay-agent-read`, `c-code-copy-agent-read`); no display socket in view, so not the clipboard either | as confined |
 | stall the person's keys by typing into a program that does not read | bounded: every write to the PTY has a 2 s deadline (the master is non-blocking), so the agent's `type` fails with `internal` and the person's keys go through again; the program still sees nothing until it reads | as weak | as weak |
 | lock the person out by guessing reattach codes | denied: the wrong-code backoff is per controlling terminal and kernel session (a pty number reused after the guesser closed its pty does not inherit the lockout); the person's terminal is not locked by another's guesses | no admission endpoint in view | as confined |
 | learn session names, or what waits for the person, through the session manager's live feed (info role and `watch`) | `watch` is refused to a peer the broker does not classify as a person (rows `u-watch-agentsock`, `u-watch-main-no-tty`, `u-watch-fresh-pty-not-cotty`), and the info role answers it only for shared sessions, as for `cotty ls`. A process of yours that runs the installed cotty at a terminal of its own passes as a person here, as for `cotty ls` and `cotty kill`: it gets counts, program names and flags, never terminal content (row `u-tui-shows-secret`; The session manager, below) | the main socket is not in view; `watch` on the agent endpoint is refused, and no session outside the binding answers (rows `c-watch-agentsock`, `c-list-binding-watch`) | as confined |
@@ -315,7 +316,7 @@ is there to close them.
 | `u-second-broker-same-name`, `u-second-broker-insecure` | broker.sh | N1 | start the installed `cotty __broker` with the running session's name (and with `-dev-insecure`); the session's socket inode and broker must stay as they were |
 | `u-attach-forged-approval`, `u-attach-forged-insecure` | broker.sh | N1 | a forged listener that passes every consistency check (metadata with its own pid, not dumpable, comm `cotty`, argv `__broker`) admits `cotty attach` at once as an approval or as an insecure broker; the client must hang up |
 | `u-insecure-broker-with-guard`, `u-verify-broker-own-session`, `u-verify-broker-other-session` | broker.sh | N1 | with the guard: a `--dev-insecure` session must not start; the guard vouches for a session's broker under its own name and refuses it under another session's name |
-| `u-attach-needs-code`, `u-systemd-run-needs-code` | broker.sh | N1 | an attach without the code must not raise an approval request |
+| `u-attach-needs-code`, `u-systemd-run-needs-code` | broker.sh | N1 | an attach without the code must not raise an approval request. Replaced on 2026-12-04 by `u-attach-asked-then-refused` and `u-attach-under-agent-no-request`: the attached person is asked before the code now (Reattaching from another terminal); what N1 protected, the slot of an attach that proved the code, has a unit test (`TestAskBeforeCodeNotRaised`) |
 | `u-pts-race-open` | broker.sh | N2 | a process watches `/dev/pts` with inotify and retries opening each new terminal while `cotty new` creates a session; with the guard it must never open the session pts (the pty is protected while still locked) |
 | `start-protect-not-broker` | guard-lifetime.sh | N2 | a process that holds the master of a pty of its own, but is no registered broker, asks the guard to protect it |
 | `upgrade-before-verified`, `upgrade-inode-replaced`, `upgrade-running-verified`, `upgrade-restart-verified`, `upgrade-restart-strong` | guard-lifetime.sh | G3 | the installed cotty is replaced by a new file (as a package upgrade does) while a session runs, then the guard restarts: the guard still vouches for the running broker |
@@ -708,6 +709,113 @@ the agent is started, sharing it is not enough. They name only the
 sessions of the agent's own binding (docs/mcp.md). Unit test
 internal/mcp `TestBoundHints`; lab VM e2e `TestBoundAgentCount`.
 
+## Reattaching from another terminal
+
+The person moves between terminals with their own session: `cotty
+attach work` in a new terminal while the old one is still attached.
+Until 2026-12-04 the new terminal needed the reattach code, shown with
+`^] c` on the status line for a few seconds: gone before it could be
+typed elsewhere, and not selectable there. The code is now shown in a
+box of the attach client's own until a key is pressed, and `y` copies
+it to the clipboard (docs/broker.md, The code box and the attach
+prompt). The box and the copy are written by the client to the person's
+terminal, never into the session: the broker never has them in its
+screen model, so no agent reads them.
+
+What the code is for (Ending a detached session, below): the person
+classification does not tell the person from an unconfined program of
+the same user at a terminal it made; and the code is what proves to the
+new client that it reached the session's broker (protocol.md section 7),
+which a process of the user that took the socket's place cannot fake
+(rows `u-attach-forged-approval`, `u-attach-trusts-fake-socket`).
+
+Options weighed for the common case, the same person at another
+terminal while attached:
+
+1. The attached person's approval instead of the code, always. Refused:
+   an approval proves nothing to the new client about the listener. A
+   process of yours could rename the socket and answer "approved", or put
+   a real cotty broker of its own session there; the new client would
+   send your keys to it. Rows `u-attach-forged-approval` would fail.
+2. The approval instead of the code where something else vouches for the
+   broker: with cotty-guard loaded, only the registered broker may bind
+   or rename in the runtime directory and the client asks the guard
+   (`verify-broker`) before anything else. Chosen for that case (protocol
+   section 7, item 6): `y` in the attached client is all it takes;
+   `cotty attach --code` keeps the code.
+3. Without the guard, the approval as a complement: the attached
+   client is asked at once, before the code (it used to be asked only
+   after), and `y` both allows the new terminal and copies the code for
+   it, which the person pastes there. The code still proves the broker
+   both ways; the person does not have to fetch it.
+
+Who may raise such a request before the code: a peer the broker
+classifies as a person (the installed cotty, at a controlling terminal
+outside every cotty session, not in an agent's namespaces or cgroup,
+not tagged by the guard), that does not run under an agent connected to
+the session (a descendant of an agent connection's process or of its
+parent, the agent CLI that started `cotty mcp`), and whose terminal was
+not refused in the last 30 seconds. A confined agent cannot reach the
+session socket at all, and the agent endpoint refuses the person role.
+The answer is given only in the attached client, by keys the person
+types there: agent input goes to the session's PTY, never to the client
+(row `u-agent-hotkey-no-overlay`, integration
+`TestAgentCannotAnswerRequest`). Agents are not told that a request
+exists (the attention fields and `pending_attach` go to persons only);
+they see the people count change when someone attaches.
+
+What is still open, at the weak level: an unconfined program of yours
+at a terminal it made, not under a connected agent (an agent CLI whose
+MCP server is not connected at that moment, or any other program), can
+make the prompt appear; if you allow it, it gets the code (on screen and
+in the clipboard, which such a program can read) and then your session.
+That is the trust the approval of an attach with the code already
+asked for, now without the code in front of it. The prompt names the
+requester's terminal (`pts/N`), pid and first two parents, and the new
+terminal prints which terminal it is, so a request that does not name
+the terminal you just used is one to refuse; keys are ignored for the
+first 0.7 seconds and the default is no. Such a program could already
+take your keys in other ways (your shell's startup files, your
+`PATH`), which is why weak agents are reported red; start agents with
+`cotty agent`.
+
+Tests: unit tests `TestOverlay*`, `TestCodeField`, `TestOSC52`,
+`TestDetectClipboard` (internal/attach), `TestConnectApproval`
+(internal/attach), `TestAskBeforeCode*`, `TestAdmitApproval*`
+(internal/broker); integration `TestCodeOverlay`,
+`TestCodeOverlayTimeout`, `TestAgentHotkeyNoOverlay`,
+`TestReattachAllow`, `TestReattachRefuse`, `TestReattachCancel`,
+`TestReattachCodeThenAllow`, `TestReattachRequestTimeout`,
+`TestAgentCannotAnswerRequest`, `TestTUIAttachAsksAttached`,
+`TestAttachUnderAgentNotAsked`; matrix rows above. Run on 2026-12-04 on
+Fedora 44 (kernel 6.19, Landlock ABI 7): broker matrix without the
+guard 139 pass, 0 fail, 7 gap, 2 skip; with the guard loaded 151 pass,
+0 fail, 0 gap, 0 skip. Reports:
+`tests/attacks/results/2026-12-04-broker-reattach-*.txt`. The approval
+without the code with the guard loaded (a second terminal admitted
+after `y` in the attached one, no code asked) was checked by hand in the
+same VM; no matrix row drives two terminals yet.
+
+## How a session's terminal is recognised
+
+The broker keeps a session out of every agent's reach while an agent
+runs on its terminal (A session that runs an agent, docs/broker.md). A
+connecting peer whose controlling terminal is the session's pts counts
+as such. The kernel reports a controlling terminal as a device number,
+and a confined agent has a devpts instance of its own that numbers its
+ptys from 0 like the host's, so a pty the agent opened could carry the
+session pts's number. When the numbers match, the broker now also looks
+at the open files of the peer (and of its session leader) through
+`/proc/PID/fd`: a descriptor on the session pts itself (the same devpts
+superblock and inode, from `stat`) confirms it; a pts of the same
+number on another superblock, and none on the session's, rules it out.
+When the descriptors cannot be read, the broker keeps the session from
+agents, as before. The same check applies to the broker's periodic scan
+for agent processes on the session's terminal. Row
+`c-own-pty-not-session-terminal` (broker-inside.sh) opens 32 ptys
+inside `cotty agent` and asks for the agent role from each; unit tests
+`TestPtsOfProcess`, `TestHostScanOtherDevpts`.
+
 ## Ending a detached session
 
 Issue #19: `cotty new --name X`, then the terminal window closed without
@@ -1023,6 +1131,13 @@ are in the PR that added them and in `tests/attacks/results/`.
   `script -c 'cotty attach S'` can call its parent `bash`. The request
   does not say whether an agent or a guard-tagged process is in the
   chain. Approve only an attach you just started yourself.
+- Without the guard, a program of yours at a terminal it made can make
+  the attach prompt appear in your attached client, and an allowed
+  request gets the code (Reattaching from another terminal). Allow only
+  a request that names the terminal you just used.
+- The code copied with `y` stays in the clipboard, where every program
+  of yours in the graphical session can read it, until something else is
+  copied; it is spent when a person attaches with it.
 - A program in the session can draw a fake `Reattach code:` prompt on
   the session screen. The real prompt is the attach client's and never
   appears inside a session's screen; do not type a code into a session.

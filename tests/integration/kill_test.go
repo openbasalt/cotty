@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -88,19 +87,16 @@ func TestKillDetachedWithoutCode(t *testing.T) {
 func TestKillAttachedNeedsCode(t *testing.T) {
 	p, _, name := newSession(t, nil, "bash", "--norc", "--noprofile")
 	p.typ("PS1='$ '\r")
-	p.typ("\x1dc")
-	p.waitScreen("reattach code:", 5*time.Second)
-	cm := regexp.MustCompile(`reattach code: ([0-9A-Z]{5}-[0-9A-Z]{5})`).FindStringSubmatch(p.statusLine())
-	if cm == nil {
-		t.Fatalf("no code in the status line: %q", p.statusLine())
-	}
+	code := showCode(t, p)
+	p.typ("x")
+	p.waitGone("reattach code, session", 5*time.Second)
 	k := startPerson(t, "kill", name)
 	k.waitOutput(0, "a person is attached to session "+name, 5*time.Second)
 	k.waitOutput(0, "Reattach code", 5*time.Second)
 	if !sessionAnswers(name) {
 		t.Fatal("the session ended before the code was typed")
 	}
-	k.typ(cm[1] + "\r")
+	k.typ(code + "\r")
 	k.waitOutput(0, "cotty: session "+name+" ended", 10*time.Second)
 	k.waitExit(5 * time.Second)
 	p.waitOutput(0, "[cotty session "+name+" ended]", 5*time.Second)

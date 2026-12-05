@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -191,10 +192,21 @@ func brokerVerifier() (attach.BrokerVerifier, error) {
 	return v, nil
 }
 
+// exitCancelled is the exit status of cotty attach (and new) when the
+// person cancels at the code prompt; the session manager then goes back
+// to its list at once.
+const exitCancelled = 3
+
 // attachAndReport runs the attach client and prints how it ended.
 func attachAndReport(opts attach.Options) int {
 	res, err := attach.Run(opts)
-	if err != nil {
+	switch {
+	case errors.Is(err, attach.ErrCodeCancelled):
+		fmt.Fprintf(os.Stderr, "cotty: attach to %s cancelled\n", opts.Session)
+		return exitCancelled
+	case errors.Is(err, attach.ErrAttachRefused):
+		return fail("attach to %s refused in the attached terminal (or the session went away)", opts.Session)
+	case err != nil:
 		return fail("%v", err)
 	}
 	switch {

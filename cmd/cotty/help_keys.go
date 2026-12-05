@@ -13,9 +13,11 @@ const sessionKeysHelp = `Keys in the session: press Ctrl-] then
   k        take the keyboard (agents are refused) or give it back
   p        private mode on or off
   y  n     accept or reject the agent line waiting for confirmation (--policy confirm)
-  a  x     allow or deny a pending person attach request
+  a  x     allow or deny a pending person attach request (the request
+           also opens a prompt of its own: y allows, n refuses)
   s        share the session with agents, or hide it
-  c        show the reattach code
+  c        show the reattach code until a key is pressed (y or Enter
+           copies it to the clipboard with OSC 52)
   d        detach (prints the reattach code)
   ?        this list, in the status line
   Ctrl-]   send a literal Ctrl-]

@@ -111,6 +111,9 @@ type shellMarks struct {
 	haveStart   bool
 	lastCommand string
 	exitCode    *int
+	// running: a command executed mark (C) came and its finished mark (D)
+	// has not: exitCode is nil until it ends.
+	running bool
 }
 
 // NewModel returns a model of the given size.
@@ -810,6 +813,7 @@ func (m *Model) handleOSC133(data []byte) {
 	switch kind {
 	case "A":
 		m.shell.atPrompt = true
+		m.shell.running = false
 		m.marksSeen++
 		m.promptMarks++
 		m.promptAt, m.promptSeen = [2]int{p.Y, p.X}, true
@@ -823,6 +827,10 @@ func (m *Model) handleOSC133(data []byte) {
 		m.shell.haveStart = !m.private
 	case "C":
 		m.shell.atPrompt = false
+		// The command runs: the exit code recorded so far is the previous
+		// command's, and must not be shown next to this one.
+		m.shell.running = true
+		m.shell.exitCode = nil
 		switch {
 		case m.private:
 			m.shell.lastCommand = ""
@@ -832,6 +840,7 @@ func (m *Model) handleOSC133(data []byte) {
 		m.shell.haveStart = false
 	case "D":
 		m.shell.atPrompt = false
+		m.shell.running = false
 		m.marksSeen++
 		code, _, _ := strings.Cut(params, ";")
 		if n, err := strconv.Atoi(code); err == nil && !m.private {
@@ -898,6 +907,18 @@ func (m *Model) ShellState() (integration, atPrompt bool, lastCommand string, ex
 		return f.shell.integration, f.shell.atPrompt, f.shell.lastCommand, f.shell.exitCode, f.marks
 	}
 	return m.shell.integration, m.shell.atPrompt, m.shell.lastCommand, m.shell.exitCode, m.marksSeen
+}
+
+// ShellRunning reports whether the last command executed (mark C) has
+// not finished yet (mark D), as agents may see it: frozen while private
+// mode is on.
+func (m *Model) ShellRunning() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.frozen != nil {
+		return m.frozen.shell.running
+	}
+	return m.shell.running
 }
 
 // PromptMarks returns the live count of OSC 133 A marks (prompts drawn).

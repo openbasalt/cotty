@@ -376,18 +376,17 @@ func TestPersonAdmission(t *testing.T) {
 	// (shown with ^] c in the attached client), then waits for the
 	// attached person's approval (review N1: the code on every admission,
 	// approval as a second gate).
-	p.typ("\x1dc")
-	p.waitScreen("reattach code:", 5*time.Second)
-	cm := regexp.MustCompile(`reattach code: ([0-9A-Z]{5}-[0-9A-Z]{5})`).FindStringSubmatch(p.statusLine())
-	if cm == nil {
-		t.Fatalf("no code in the status line: %q", p.statusLine())
-	}
+	// The code is shown in the client's own box, not on the status line.
+	code := showCode(t, p)
+	p.typ("x")
+	p.waitGone("reattach code, session", 5*time.Second)
 	q := startPerson(t, "attach", name)
 	q.waitOutput(0, "Reattach code", 5*time.Second)
-	q.typ(cm[1] + "\r")
-	p.waitScreen("attach request", 5*time.Second)
-	time.Sleep(200 * time.Millisecond)
-	p.typ("\x1da")
+	q.typ(code + "\r")
+	p.waitScreen("already entered the code", 5*time.Second)
+	time.Sleep(900 * time.Millisecond)
+	// y in the prompt allows it (^] a still does too).
+	p.typ("y")
 	q.waitScreen("cotty:"+name, 5*time.Second)
 	// The new person sees the session as it is.
 	q.waitScreen("inner-rc=1", 3*time.Second)

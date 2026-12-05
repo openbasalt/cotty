@@ -119,9 +119,10 @@ answered with `hello_required` and the connection is closed.
 | `role`          | requested role: `agent`, `person`, `control` or `info` |
 | `client`        | free text for the audit log |
 | `rows`, `cols`  | person only: the size of the client's terminal area |
-| `auth`          | person or control: `creator` (the one-time token `cotty new` passes to the broker over an inherited pipe) or `code` (the reattach code shown at detach), or empty (section 7) |
+| `auth`          | person or control: `creator` (the one-time token `cotty new` passes to the broker over an inherited pipe) or `code` (the reattach code shown at detach), or empty (section 7); person only: `approval` (the attached person's approval without the code, section 7, item 6) |
 | `nonce`         | with `auth`: 32 random bytes, hex, fresh for every hello |
 | `proof`         | with `auth`: the client's proof for the broker's last challenge on this connection (section 7); empty asks for a challenge |
+| `features`      | optional list of what the client can do beyond the first published version 1: `attach-prompt` (the attach client shows attach requests in a prompt of its own, y or n, and can show the code and copy it to the clipboard). Unknown entries are ignored; an older broker ignores the field |
 
 Roles:
 
@@ -167,7 +168,7 @@ Hello result:
 An `info` result carries `person` (true when the broker classified the
 peer as a person: it gets the person's view of `info` and may `watch`).
 Person and control results also carry `admission` (`creator`, `code`,
-`code+approval` or `insecure`) and, after `creator`, `code` or
+`code+approval`, `approval` or `insecure`) and, after `creator`, `code` or
 `code+approval`, `server_proof` (section 7). The attach client refuses a
 result without a valid `server_proof`; `insecure` passes only when the
 client itself was started with `--dev-insecure`.
@@ -337,7 +338,7 @@ call, so a secret added after the session started can be masked.
 | `keyboard`   | p   | `hold` (bool)        | take (`true`) or give the keyboard |
 | `private`    | p   | `on` (bool)          | private mode on or off |
 | `confirm`    | p   | `accept` (bool)      | answer the pending agent line |
-| `approve`    | p   | `request` (int), `accept` (bool) | answer a pending person attach |
+| `approve`    | p   | `request` (int), `accept` (bool) | answer a pending person attach (any kind, section 7) |
 | `share`      | p c | `on` (bool), `require_confined` (bool, optional) | make the session visible to agents or hide it; `require_confined` refuses agents with assurance `weak` (and closes those connected) or accepts them again; result `{"shared", "require_confined"}` |
 | `code`       | p c |                      | result `{"code": "..."}`: the current reattach code; on a control connection only when it was admitted with the creator token (`cotty new -d`), so a control connection admitted with the code (`cotty share`, `cotty kill`) cannot read the next code (`role_denied`) |
 | `detach`     | p   |                      | result `{"code": "..."}`, then the broker closes |
@@ -415,6 +416,25 @@ forged listener could claim one).
    person out: only a holder of the code can raise one. Clients act on the
    request with the lowest `id`; the order of `pending_attach` is not
    meaningful.
+   With a person attached whose client listed `attach-prompt`, a person
+   hello without a proof (no `auth`, `code` without a proof, or
+   `approval` where it does not apply) from a peer that may be asked
+   (classified as a person, with a controlling terminal, not a
+   descendant of an agent connection's process or of the process that
+   started it, and not refused in the last 30 s) raises the request at
+   once, before the code: `kind: "code"` in the `attach_request` event and
+   in `pending_attach`, and the challenge carries `asked: true` and the
+   request's `id` as `request`. One such request waits at a time, and it
+   takes no slot from requests that proved the code. The attached
+   person's answer goes to the requester, which has no role yet, as an
+   `attach_answer` event `{"accepted": bool}`. A yes holds for 60 s: the
+   requester's code proof is then admitted at once (`code+approval`). A
+   no closes the requester's connection and keeps its terminal from being
+   asked again for 30 s; its proof would get `approval_denied`. A request
+   nobody answered becomes an ordinary one when the code is proven (the
+   same `id`, announced again with `kind` empty) and is waited for as in
+   3. The requester's terminal name is in the request, and the attach
+   client prints it at its prompt, so the person can match the two.
 4. A broker started with `--dev-insecure` admits a hello without `auth`
    as `insecure` (development only; refused while the guard is loaded).
 5. `auth: "detached"`, on a control connection only (`cotty kill`): while
@@ -428,6 +448,20 @@ forged listener could claim one).
    (docs/security.md, Ending a detached session). The client sends
    nothing on such a connection but the kill, since nothing proves the
    listener to it.
+6. `auth: "approval"`, on a person connection only: admitted by the
+   attached person's approval alone (`admission: "approval"`, no
+   `server_proof`), while the guard keeps this broker's session socket
+   (the broker registered with cotty-guard and claimed the socket) and a
+   person is attached, for a peer that may be asked (3 above). The
+   request has `kind: "approval"`; it waits as in 3, `approval_denied`
+   when refused or not answered. Otherwise the broker answers
+   `code_required` with a code challenge (and may ask the attached person
+   before the code, as in 3). The attach client sends it only when the
+   guard vouched for the listener (`verify-broker`) and accepts
+   `admission: "approval"` only then: without the guard nothing but a
+   proven secret tells the client that it reached the session's broker.
+   An older broker answers `bad_request` (unknown auth), and the client
+   asks for the code.
 
 Proofs. The secret never crosses the socket. `code_required` and
 `code_invalid` carry a `challenge`:
@@ -520,6 +554,10 @@ insecure broker) is refused before a keystroke is sent.
   (no guard answer); its trust is always `other`. `parent` names the
   parent of either (`gpg-agent`): the process that receives what it
   reads.
+- `foreground`: the job in front of the terminal, described like
+  `secret_program`. `root` (only when true): a member runs with
+  effective uid 0 (`sudo`, `su`, a root shell): what is typed there runs
+  as root (the person's status line turns red).
 - `pending_confirmation`: `{"line": "...", "typed": "...", "mismatch":
   false}` (masked) or null. `line` is the screen line at the cursor when
   the Enter was held, from the live screen, with rows that hold private
@@ -537,7 +575,10 @@ insecure broker) is refused before a keystroke is sent.
   state of the moment it began (shell, foreground, cursor, alt screen),
   with only `keyboard`, `persons`, `agents`, `shared`, `assurance`,
   `require_confined`, `agent_requests_keyboard`, `agent_may_type` and
-  `pending_confirmation` live. No command line or exit code is recorded
+  `pending_confirmation` live. `running` (only when true) is set between
+  a command executed mark (`C`) and its finished mark (`D`): the last
+  command has not ended, and `exit_code` is null meanwhile (an exit code
+  next to a running command would be the previous command's). No command line or exit code is recorded
   during private mode, and the last command recorded before it is
   cleared. While secret input is active `person_typing` keeps the value it
   had when the prompt started.

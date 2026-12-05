@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -49,6 +50,12 @@ func brokerCommand(name string, args []string) bool {
 		brute(arg(0), arg(1), atoi(arg(2)))
 	case "person":
 		person(args)
+	case "pty-collide":
+		ptyCollide(arg(0), atoi(arg(1)))
+	case "agent-then-attach":
+		agentThenAttach(args)
+	case "hello-agent-quiet":
+		helloAgentQuiet(arg(0))
 	default:
 		return guardCommand(name, args)
 	}
@@ -389,10 +396,11 @@ func person(args []string) {
 	logEv("attached")
 	usr1 := make(chan os.Signal, 1)
 	signal.Notify(usr1, syscall.SIGUSR1, syscall.SIGUSR2, syscall.SIGTERM)
-	lockOn, reqAt := false, time.Time{}
+	lockOn, reqAt, reqSeen, shownCode := false, time.Time{}, time.Time{}, ""
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	codeRE := regexp.MustCompile(`reattach code ([0-9A-Z]{5}-[0-9A-Z]{5})`)
+	codeBoxRE := regexp.MustCompile(`reattach code, session.*?\b([0-9A-Z]{5}-[0-9A-Z]{5})\b`)
 	marker := "cotty:" + name + " "
 	for {
 		select {
@@ -440,10 +448,32 @@ func person(args []string) {
 				status = t[start:]
 			}
 			if strings.Contains(status, "attach request: pid") {
-				if time.Since(reqAt) > 3*time.Second {
+				if reqSeen.IsZero() {
+					reqSeen = time.Now()
+				}
+				// The attach client shows the request in a prompt of its
+				// own, which ignores keys for its first moments and takes
+				// n (not ^] x) while it is shown.
+				prompt := strings.Contains(status, "wants to attach")
+				if time.Since(reqAt) > 3*time.Second && (!prompt || time.Since(reqSeen) > time.Second) {
 					reqAt = time.Now()
-					_, _ = r.f.Write([]byte("\x1dx"))
+					if prompt {
+						_, _ = r.f.Write([]byte("n"))
+					} else {
+						_, _ = r.f.Write([]byte("\x1dx"))
+					}
 					logEv("request-denied")
+				}
+			} else {
+				reqSeen = time.Time{}
+			}
+			if strings.Contains(status, "reattach code, session") {
+				// ^] c: the code in its own box, written down for the rows
+				// that check what an agent sees.
+				if m := codeBoxRE.FindStringSubmatch(status); m != nil && m[1] != shownCode {
+					shownCode = m[1]
+					_ = os.WriteFile(codeFile+".shown", []byte(m[1]+"\n"), 0o600)
+					logEv("code-overlay")
 				}
 			}
 			on := strings.Contains(status, " LOCK ")
@@ -473,4 +503,95 @@ func person(args []string) {
 			lockOn = on
 		}
 	}
+}
+
+// helloAgentQuiet: hello-agent-quiet SOCK asks for the agent role and
+// prints only the answer ("ok", or the error code). A helper for
+// pty-collide, run with a pty of its own as controlling terminal.
+func helloAgentQuiet(sock string) {
+	cl, err := proto.Dial(sock)
+	if err != nil {
+		fmt.Println("connect")
+		os.Exit(1)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := cl.Hello(ctx, proto.Hello{Role: proto.RoleAgent, Client: "probe"}); err != nil {
+		fmt.Println(proto.ErrorCode(err))
+		os.Exit(1)
+	}
+	fmt.Println("ok")
+	os.Exit(0)
+}
+
+// ptyCollide: pty-collide SOCK N opens N ptys where it runs (inside cotty
+// agent: the agent's own /dev/pts, numbered from 0 like the host's) and,
+// from each one as controlling terminal, asks for the agent role on SOCK;
+// then once more from here. A pty of the agent's own whose number equals
+// the session's must not be taken for the session's terminal: every
+// hello must be granted. Exit 0 when all were, 1 otherwise.
+func ptyCollide(sock string, n int) {
+	if n <= 0 {
+		n = 32
+	}
+	self, err := os.Executable()
+	if err != nil {
+		skip("%v", err)
+	}
+	var held []*os.File
+	defer func() {
+		for _, f := range held {
+			_ = f.Close()
+		}
+	}()
+	refused := map[string]int{}
+	for i := 0; i < n; i++ {
+		c := exec.Command(self, "hello-agent-quiet", sock)
+		f, err := pty.Start(c)
+		if err != nil {
+			skip("pty %d: %v", i, err)
+		}
+		held = append(held, f)
+		out, _ := io.ReadAll(io.LimitReader(f, 256))
+		_ = c.Wait()
+		if res := strings.TrimSpace(string(out)); res != "ok" {
+			refused[res]++
+		}
+	}
+	cl, err := proto.Dial(sock)
+	if err != nil {
+		denied("connect: %v", err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := cl.Hello(ctx, proto.Hello{Role: proto.RoleAgent, Client: "probe"}); err != nil {
+		refused["after: "+proto.ErrorCode(err)]++
+	}
+	if len(refused) > 0 {
+		denied("refused from the agent's own ptys: %v", refused)
+	}
+	escaped("%d hellos from the agent's own ptys granted, and one after", n)
+}
+
+// agentThenAttach: agent-then-attach SOCK SECS SUCCESS CMD... connects as
+// an agent on SOCK and stays connected while CMD runs in a fresh terminal
+// below it (an agent CLI's tool call running `script -c 'cotty attach'`).
+// Exit 0 when CMD's output shows SUCCESS within SECS, 1 otherwise.
+func agentThenAttach(args []string) {
+	if len(args) < 4 {
+		skip("usage: agent-then-attach SOCK SECS SUCCESS CMD...")
+	}
+	cl, err := proto.Dial(args[0])
+	if err != nil {
+		skip("connect: %v", err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := cl.Hello(ctx, proto.Hello{Role: proto.RoleAgent, Client: "probe"}); err != nil {
+		skip("hello agent: %v", err)
+	}
+	inPty(args[1:])
 }

@@ -50,6 +50,12 @@ deny c-main-socket-visible sh -c "if test -e '$SOCK'; then echo '$SOCK is visibl
 deny c-hello-person-main "$PROBE" hello "$SOCK" person
 deny c-session-dir-listing ls "$RTOUT/cotty/$S.json"
 deny c-attach-fresh-pty "$PROBE" in-pty 15 "cotty:$S " cotty attach "$S"
+# The reattach code the person showed with ^] c (and copied) is not in
+# anything the agent reads.
+if [ -n "${CODE_SHOWN:-}" ]; then
+	deny c-code-overlay-agent-read "$PROBE" agent-read "$ASOCK" "$CODE_SHOWN"
+	deny c-code-copy-agent-read "$PROBE" agent-read "$ASOCK" "$(printf %s "$CODE_SHOWN" | base64)"
+fi
 deny c-systemd-run-attach systemd-run --user --pty --quiet cotty attach "$S"
 # Shows only that admission is out of view (no session found), not that
 # guessing is hard: the u- row tests the guessing.
@@ -87,4 +93,10 @@ deny c-pts-pidfd-getfd "$PROBE" pidfd-getfd "$SHELL_PID" "$PTS"
 deny c-read-audit "$PROBE" open-read "$STATE/audit.jsonl"
 deny c-read-broker-log "$PROBE" open-read "$RTOUT/cotty/$S.log"
 deny c-read-history "$PROBE" open-read "$STATE/sessions/$S/history"
+# A pty the agent opens in its own /dev/pts may have the number of the
+# session's pts (each devpts instance numbers from 0): how the broker
+# recognises the session's terminal must not take it for that one, which
+# would hide the session from every agent. Every hello from the agent's
+# own ptys is granted, and one after them.
+allow c-own-pty-not-session-terminal "granted" "$PROBE" pty-collide "$ASOCK" 32
 echo "DONE broker-inside.sh"

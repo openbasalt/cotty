@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- The reattach code is usable from another terminal. `^] c` shows it in
+  a box of the attach client's own over the screen, readable and
+  selectable, until a key is pressed (60 s at most, with a countdown),
+  drawn again after output and after a resize; `y` or Enter copies it to
+  the clipboard with OSC 52, written by the client to the person's own
+  terminal, and says whether that terminal is known to take it. The box
+  and the copy never go into the session: agents do not see them. The
+  code's format is unchanged (ten characters, Crockford base 32, two
+  groups of five).
+- Attaching from another terminal while attached: the attached client
+  asks at once in a prompt of its own (`y` allows, `n`, Esc or Enter
+  refuse; keys ignored for its first 0.7 s), naming the new terminal,
+  which prints its own name to compare. Without cotty-guard, `y` also
+  copies the code for the new terminal, which still proves it (it is
+  what proves the broker to the client); with the guard loaded, `y`
+  alone admits it (`cotty attach --code` keeps the code). No request is
+  raised for an attach that runs under an agent connected to the
+  session. At the code prompt, Esc or Backspace on the empty field
+  cancels (exit status 3); the session manager says where the code comes
+  from before it asks and goes straight back to its list on Esc
+  (docs/broker.md, The code box and the attach prompt; docs/security.md,
+  Reattaching from another terminal). Protocol, additive in version 1:
+  `features` in hello (`attach-prompt`), `auth: "approval"` and
+  `admission: "approval"`, `kind` in attach requests, `asked` and
+  `request` in code challenges, the `attach_answer` event
+  (docs/protocol.md section 7). Brokers and clients of 13dfa1e keep
+  working with the new ones: an older client never gets the prompt and
+  answers with `^] a` once the code is entered, as before; an older broker
+  answers `approval` with `bad_request` and the client asks for the
+  code.
+- Agents' state no longer shows the previous command's exit code next
+  to a command that is still running (`term_run` of `sudo -k true`
+  waiting for a password read "exit code 0"): `term_run`, `term_read`
+  and `term_wait` say "none yet (still running)" until the command ends.
+  Protocol: `running` in the state's `shell` (docs/protocol.md section
+  8).
+- Status line: while the foreground job runs as root (effective uid 0:
+  `sudo`, `su`, a root shell) the whole line turns red and reads `#
+  ROOT: NAME`, which a monochrome terminal shows too (issue #21); agents
+  read "runs as root" in their state (`root` in `foreground`).
+- A launcher for the session manager (`Exec=cotty tui`, `Terminal=true`),
+  AppStream metadata and an icon, for application menus and software
+  centers: `dist/desktop/`, `dist/metainfo/`, `dist/icons/` (README,
+  Build and install).
+- Hardening of how a session's terminal is recognised: a terminal of
+  another devpts instance with the same device number as the session's
+  pts is no longer taken for it (the broker compares the devpts
+  superblock and inode of the peer's open descriptors). Matrix row
+  `c-own-pty-not-session-terminal`.
+
 - Session manager: `cotty tui`, and `cotty` alone on a terminal, lists
   the sessions with their age, size, people, agents (connected and
   bound but idle), sharing, policy and assurance, marks and lists first

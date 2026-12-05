@@ -59,6 +59,14 @@ type conn struct {
 	// watching: an info connection of a person peer that asked for info
 	// events (the session manager, op watch).
 	watching atomic.Bool
+	// attachPrompt: the person's attach client shows attach requests in a
+	// prompt of its own (proto.FeatureAttachPrompt).
+	attachPrompt bool
+	// preReq is the attach request this connection raised before it
+	// proved the code (kind "code"), and preAllowed until when the
+	// attached person's yes to it holds. Guarded by b.mu.
+	preReq     *attachReq
+	preAllowed time.Time
 }
 
 // personView reports whether c gets the person's view of info: idle
@@ -382,6 +390,7 @@ func (b *Broker) hello(c *conn, id int64, h proto.Hello) *proto.Error {
 		c.reply(id, b.helloResult(c), nil)
 		return nil
 	case proto.RolePerson, proto.RoleControl:
+		c.attachPrompt = h.Role == proto.RolePerson && h.HasFeature(proto.FeatureAttachPrompt)
 	default:
 		return proto.Errorf(proto.ErrBadRequest, "unknown role %q", h.Role)
 	}
@@ -468,7 +477,7 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 	if h.Auth == proto.AuthDetached {
 		return b.admitDetachedLocked(c, h)
 	}
-	if h.Auth != "" && h.Auth != proto.AuthCreator && h.Auth != proto.AuthCode {
+	if h.Auth != "" && h.Auth != proto.AuthCreator && h.Auth != proto.AuthCode && h.Auth != proto.AuthApproval {
 		b.mu.Unlock()
 		return admission{how: h.Auth}, proto.Errorf(proto.ErrBadRequest, "unknown auth %q", h.Auth)
 	}
@@ -500,6 +509,26 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 		b.mu.Unlock()
 		return admission{how: "creator", serverProof: proto.Proof(key, proto.SideServer, tr)}, nil
 	}
+	if h.Auth == proto.AuthApproval {
+		if h.Role == proto.RolePerson && b.socketClaimed && b.cfg.Guard.Loaded() &&
+			b.countLocked(proto.RolePerson) > 0 && b.mayAskLocked(c) {
+			// The guard keeps this session's socket for this broker and
+			// vouches for it to the client (verify-broker), which is what a
+			// proven code would otherwise tell the client: the attached
+			// person's approval alone may admit it.
+			b.mu.Unlock()
+			if perr := b.approve(c, h, proto.AttachKindApproval); perr != nil {
+				return admission{how: proto.AuthApproval}, perr
+			}
+			return admission{how: proto.AuthApproval}, nil
+		}
+		// No approval without the guard: the code, as for any client.
+		e := proto.Errorf(proto.ErrCodeRequired, "enter the reattach code (shown at detach, or with ^] c in an attached client)")
+		e.Challenge = b.challengeLocked(c, proto.AuthCode)
+		b.askBeforeCodeLocked(c, h, e.Challenge)
+		b.mu.Unlock()
+		return admission{how: "code"}, e
+	}
 	if h.Auth == proto.AuthCode {
 		now := time.Now()
 		lim := b.codeLimitLocked(codeLimitKey{tty: c.info.TTYNr, sid: c.info.SID}, now)
@@ -511,6 +540,7 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 		if h.Proof == "" || c.challenge == nil || c.challenge.Kind != proto.AuthCode {
 			e := proto.Errorf(proto.ErrCodeRequired, "enter the reattach code shown at detach")
 			e.Challenge = b.challengeLocked(c, proto.AuthCode)
+			b.askBeforeCodeLocked(c, h, e.Challenge)
 			b.mu.Unlock()
 			return admission{how: "code"}, e
 		}
@@ -525,6 +555,9 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 			}
 			e := proto.Errorf(proto.ErrCodeInvalid, "wrong reattach code")
 			e.Challenge = b.challengeLocked(c, proto.AuthCode)
+			if c.preReq != nil && !c.preReq.converted {
+				e.Challenge.Asked, e.Challenge.Request = true, c.preReq.info.ID
+			}
 			b.mu.Unlock()
 			return admission{how: "code"}, e
 		}
@@ -553,7 +586,7 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 			// The code proves the session to the client and the client to
 			// the session; a person already attached still approves a
 			// second person (a second gate, not a replacement: review N1).
-			if perr := b.approve(c, h); perr != nil {
+			if perr := b.approve(c, h, ""); perr != nil {
 				return admission{how: "code+approval"}, perr
 			}
 			how = "code+approval"
@@ -568,6 +601,7 @@ func (b *Broker) admit(c *conn, h proto.Hello) (admission, *proto.Error) {
 	// (an approval alone proves nothing to the client about the broker).
 	e := proto.Errorf(proto.ErrCodeRequired, "enter the reattach code (shown at detach, or with ^] c in an attached client)")
 	e.Challenge = b.challengeLocked(c, proto.AuthCode)
+	b.askBeforeCodeLocked(c, h, e.Challenge)
 	b.mu.Unlock()
 	return admission{how: "code"}, e
 }
@@ -609,36 +643,67 @@ func (b *Broker) admitDetachedLocked(c *conn, h proto.Hello) (admission, *proto.
 	return admission{how: proto.AuthDetached}, nil
 }
 
-// approve asks the attached persons to approve connection c (after it
-// proved the reattach code). One request waits at a time; a terminal whose
-// request was just denied waits approvalBackoff before asking again (it
-// already proved the code, so this only keeps it from flooding the
-// person with requests).
-func (b *Broker) approve(c *conn, h proto.Hello) *proto.Error {
+// approve asks the attached persons to approve connection c: after it
+// proved the reattach code (kind ""), or, with the guard vouching for
+// this broker, instead of it (kind approval). One request of each kind
+// waits at a time; a terminal whose request was just denied waits
+// approvalBackoff before asking again (it already proved the code, so
+// this only keeps it from flooding the person with requests).
+//
+// A connection that raised a request before proving the code
+// (askBeforeCodeLocked) keeps it: a yes given meanwhile admits it at
+// once, a no refuses it, and a request not answered yet becomes this one
+// (kind "", announced again) and is waited for here.
+func (b *Broker) approve(c *conn, h proto.Hello, kind string) *proto.Error {
 	b.mu.Lock()
 	key := codeLimitKey{tty: c.info.TTYNr, sid: c.info.SID}
-	if len(b.pendingAttach) >= maxPendingAttach || time.Now().Before(b.approvalBackoff[key]) {
-		b.mu.Unlock()
-		return proto.Errorf(proto.ErrApprovalUnavailable,
-			"another attach request is waiting for the person, or this terminal was just denied; try again later")
-	}
-	b.nextReq++
-	req := &attachReq{ch: make(chan bool, 1), info: proto.AttachRequest{
-		ID: b.nextReq, PID: c.info.PID, Exe: c.info.Exe, TTY: c.info.TTY, Chain: c.info.Chain, Role: h.Role,
-		Started:  time.Now().UTC().Format(time.RFC3339),
-		Deadline: time.Now().Add(approvalTimeout).UTC().Format(time.RFC3339),
-	}}
-	b.pendingAttach[req.info.ID] = req
-	var persList []*conn
-	for pc := range b.conns {
-		if pc.role == proto.RolePerson {
-			persList = append(persList, pc)
+	var req *attachReq
+	skipBackoff := false
+	if pre := c.preReq; pre != nil && kind == "" {
+		switch {
+		case time.Now().Before(c.preAllowed):
+			c.preReq, c.preAllowed = nil, time.Time{}
+			b.mu.Unlock()
+			return nil
+		case b.pendingAttach[pre.info.ID] == pre && !pre.converted:
+			pre.converted = true
+			close(pre.convert)
+			pre.info.Kind = ""
+			pre.info.Deadline = time.Now().Add(approvalTimeout).UTC().Format(time.RFC3339)
+			req = pre
+		case pre.denied:
+			c.preReq = nil
+			b.mu.Unlock()
+			return proto.Errorf(proto.ErrApprovalDenied, "the attached person did not approve")
+		default:
+			// Nobody answered it in time: the code was proven, so ask
+			// again as for any code holder (its own unanswered request
+			// does not count against it).
+			c.preReq = nil
+			skipBackoff = true
 		}
 	}
+	if req == nil {
+		if b.pendingOfKindLocked(kind) >= maxPendingAttach || (!skipBackoff && time.Now().Before(b.approvalBackoff[key])) {
+			b.mu.Unlock()
+			return proto.Errorf(proto.ErrApprovalUnavailable,
+				"another attach request is waiting for the person, or this terminal was just denied; try again later")
+		}
+		b.nextReq++
+		req = &attachReq{ch: make(chan bool, 1), conn: c, info: proto.AttachRequest{
+			ID: b.nextReq, PID: c.info.PID, Exe: c.info.Exe, TTY: c.info.TTY, Chain: c.info.Chain, Role: h.Role,
+			Started:  time.Now().UTC().Format(time.RFC3339),
+			Deadline: time.Now().Add(approvalTimeout).UTC().Format(time.RFC3339),
+			Kind:     kind,
+		}}
+		b.pendingAttach[req.info.ID] = req
+	}
+	persList := b.personsLocked(false)
+	info := req.info
 	b.bumpLocked()
 	b.mu.Unlock()
 	for _, pc := range persList {
-		pc.sendEvent(proto.EventAttachRequest, req.info)
+		pc.sendEvent(proto.EventAttachRequest, info)
 	}
 	hangup, stopWatch := watchHangup(c.c)
 	accepted := false
@@ -652,6 +717,9 @@ func (b *Broker) approve(c *conn, h proto.Hello) *proto.Error {
 	stopWatch()
 	b.mu.Lock()
 	delete(b.pendingAttach, req.info.ID)
+	if c.preReq == req {
+		c.preReq = nil
+	}
 	if !accepted {
 		b.setApprovalBackoffLocked(key)
 	}
@@ -661,6 +729,179 @@ func (b *Broker) approve(c *conn, h proto.Hello) *proto.Error {
 		return proto.Errorf(proto.ErrApprovalDenied, "the attached person did not approve")
 	}
 	return nil
+}
+
+// personsLocked lists the attached persons' connections; with prompt,
+// only those whose client shows attach requests in a prompt of its own.
+func (b *Broker) personsLocked(prompt bool) []*conn {
+	var out []*conn
+	for pc := range b.conns {
+		if pc.role == proto.RolePerson && (!prompt || pc.attachPrompt) {
+			out = append(out, pc)
+		}
+	}
+	return out
+}
+
+// pendingOfKindLocked counts the waiting attach requests of one kind
+// (kind "" counts the requests of connections that proved the code,
+// whatever they were raised as).
+func (b *Broker) pendingOfKindLocked(kind string) int {
+	n := 0
+	for _, r := range b.pendingAttach {
+		if r.info.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// mayAskLocked reports whether connection c (a peer classified as a
+// person) may have the attached person asked about it before it proved
+// the code, or instead of it. The classification already excludes
+// agents under cotty agent, the session's own processes, processes in
+// another cotty session, tagged processes and other binaries; on top of
+// it c must not run under an agent connected to this session (a
+// descendant of the process that started an agent's MCP server, an agent
+// CLI without cotty agent: `script -c 'cotty attach'` from its tool
+// call), and its terminal must not have been refused in the last
+// approvalBackoff.
+func (b *Broker) mayAskLocked(c *conn) bool {
+	if !c.verdict.Person || c.info.TTYNr == 0 {
+		return false
+	}
+	if time.Now().Before(b.approvalBackoff[codeLimitKey{tty: c.info.TTYNr, sid: c.info.SID}]) {
+		return false
+	}
+	for ac := range b.conns {
+		if ac.role != proto.RoleAgent {
+			continue
+		}
+		roots := []int{ac.info.PID}
+		if len(ac.info.ChainPIDs) > 0 {
+			roots = append(roots, ac.info.ChainPIDs[0])
+		}
+		for _, r := range roots {
+			if r <= 1 {
+				continue
+			}
+			for _, p := range c.info.ChainPIDs {
+				if p == r {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// askBeforeCodeLocked shows connection c's attach request to the
+// attached person before c proved the code, when that is possible: c is
+// a person attach (mayAskLocked), a person is attached whose client
+// shows requests in a prompt of its own and can copy the code to the
+// clipboard, and no other such request waits. The challenge then says
+// so (Asked). The request takes no slot from requests that proved the
+// code, and nothing is said to c but the answer (an attach_answer event;
+// after a no the broker closes c).
+func (b *Broker) askBeforeCodeLocked(c *conn, h proto.Hello, ch *proto.Challenge) {
+	if h.Role != proto.RolePerson || ch == nil {
+		return
+	}
+	if pre := c.preReq; pre != nil {
+		if b.pendingAttach[pre.info.ID] == pre && !pre.converted {
+			ch.Asked, ch.Request = true, pre.info.ID
+		}
+		return
+	}
+	persList := b.personsLocked(true)
+	if len(persList) == 0 || b.pendingOfKindLocked(proto.AttachKindCode) > 0 || !b.mayAskLocked(c) {
+		return
+	}
+	b.nextReq++
+	now := time.Now()
+	req := &attachReq{ch: make(chan bool, 1), conn: c, convert: make(chan struct{}), info: proto.AttachRequest{
+		ID: b.nextReq, PID: c.info.PID, Exe: c.info.Exe, TTY: c.info.TTY, Chain: c.info.Chain, Role: h.Role,
+		Started:  now.UTC().Format(time.RFC3339),
+		Deadline: now.Add(approvalTimeout).UTC().Format(time.RFC3339),
+		Kind:     proto.AttachKindCode,
+	}}
+	b.pendingAttach[req.info.ID] = req
+	c.preReq = req
+	ch.Asked, ch.Request = true, req.info.ID
+	b.auditLocked(audit.Record{Event: audit.AttachApproval, Outcome: "asked", Subject: c.subject(),
+		Data: map[string]any{"request": req.info.ID, "kind": proto.AttachKindCode}})
+	b.bumpLocked()
+	info := req.info
+	go func() {
+		for _, pc := range persList {
+			pc.sendEvent(proto.EventAttachRequest, info)
+		}
+	}()
+	go b.expirePreRequest(req)
+}
+
+// expirePreRequest drops a request raised before the code when nobody
+// answered it in time or its requester went away, unless approve took it
+// over (convert).
+func (b *Broker) expirePreRequest(req *attachReq) {
+	t := time.NewTimer(approvalTimeout)
+	defer t.Stop()
+	timedOut := false
+	select {
+	case <-t.C:
+		timedOut = true
+	case <-req.conn.done:
+	case <-req.convert:
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if req.converted || b.pendingAttach[req.info.ID] != req {
+		return
+	}
+	delete(b.pendingAttach, req.info.ID)
+	if timedOut {
+		// Not answered: this terminal asks again only after the backoff
+		// (it can still enter the code meanwhile).
+		b.setApprovalBackoffLocked(codeLimitKey{tty: req.conn.info.TTYNr, sid: req.conn.info.SID})
+	}
+	b.bumpLocked()
+}
+
+// answerPreRequest applies the attached person's answer to a request
+// raised before the code. A yes holds for approvalTimeout: the requester
+// is admitted once it proves the code (it may still fail to). A no
+// refuses the terminal for approvalBackoff and closes its connection.
+func (b *Broker) answerPreRequest(req *attachReq, accept bool) {
+	b.mu.Lock()
+	c := req.conn
+	if b.pendingAttach[req.info.ID] != req {
+		b.mu.Unlock()
+		return
+	}
+	if req.converted {
+		// The requester proved the code meanwhile: approve waits for this
+		// answer.
+		b.mu.Unlock()
+		select {
+		case req.ch <- accept:
+		default:
+		}
+		return
+	}
+	delete(b.pendingAttach, req.info.ID)
+	if accept {
+		c.preAllowed = time.Now().Add(approvalTimeout)
+	} else {
+		req.denied = true
+		b.setApprovalBackoffLocked(codeLimitKey{tty: c.info.TTYNr, sid: c.info.SID})
+	}
+	b.bumpLocked()
+	b.mu.Unlock()
+	c.sendEvent(proto.EventAttachAnswer, map[string]bool{"accepted": accept})
+	if !accept {
+		go c.closeAfterFlush()
+	}
 }
 
 // setApprovalBackoffLocked keeps key from asking for approval again for
@@ -1099,6 +1340,7 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 		}
 		b.mu.Lock()
 		req := b.pendingAttach[a.Request]
+		pre := req != nil && req.info.Kind == proto.AttachKindCode && !req.converted
 		b.mu.Unlock()
 		if req == nil {
 			return nil, proto.Errorf(proto.ErrNoPending, "no attach request %d", a.Request)
@@ -1109,6 +1351,10 @@ func (b *Broker) op(c *conn, r proto.Request) (any, *proto.Error) {
 		}
 		b.auditf(audit.Record{Event: audit.AttachApproval, Outcome: outcome, Subject: c.subject(),
 			Data: map[string]any{"request": a.Request, "pid": req.info.PID, "exe": req.info.Exe}})
+		if pre {
+			b.answerPreRequest(req, a.Accept)
+			return nil, nil
+		}
 		select {
 		case req.ch <- a.Accept:
 		default:

@@ -114,6 +114,15 @@ binary at `/usr/bin/cotty` or `/usr/local/bin/cotty` (`cotty-guard
 `make check` runs gofmt, vet and the unit tests. Every build is static
 and without cgo.
 
+For application menus and software centers, packages install the
+session manager's launcher, its AppStream metadata and its icon:
+
+```
+install -m 0644 dist/desktop/org.openbasalt.cotty.desktop /usr/share/applications/
+install -m 0644 dist/metainfo/org.openbasalt.cotty.metainfo.xml /usr/share/metainfo/
+install -m 0644 dist/icons/hicolor/scalable/apps/org.openbasalt.cotty.svg /usr/share/icons/hicolor/scalable/apps/
+```
+
 The guard (optional):
 
 ```
@@ -157,10 +166,13 @@ private mode, approve an agent command, show the reattach code, detach
 the value is never printed.
 
 Reattaching (`cotty attach work`) asks for the reattach code, printed at
-detach and shown with `Ctrl-]` then `c`. The code is proven to the
+detach and shown with `Ctrl-]` then `c` in a box that stays until you
+press a key (`y` copies it to the clipboard). The code is proven to the
 session, never sent, and the session proves it back, so a program that
-took the session socket's place learns nothing and is refused; while you
-are attached elsewhere, that client also approves the new one. With
+took the session socket's place learns nothing and is refused. While you
+are attached elsewhere, that client asks you at once whether to let the
+new terminal in: `y` allows it and copies the code for it, which you
+paste there; with cotty-guard loaded, `y` alone lets it in. With
 several sessions, `cotty attach`, `share` and `kill` need the session
 name. A session nobody is attached to ends with `cotty kill NAME`
 without the code, so a lost code costs the session's screen, not the

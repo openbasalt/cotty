@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- cotty: a terminal window with two cursors, the person's and the agent's. -->
+  <rect x="8" y="16" width="112" height="96" rx="14" fill="#2B2F36"/>
+  <rect x="8" y="16" width="112" height="20" rx="14" fill="#14171B"/>
+  <rect x="8" y="28" width="112" height="8" fill="#14171B"/>
+  <circle cx="24" cy="26" r="4" fill="#A3472E"/>
+  <circle cx="38" cy="26" r="4" fill="#5C626B"/>
+  <path d="M26 54 L42 66 L26 78" fill="none" stroke="#E8E6E1" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="50" y="74" width="22" height="7" rx="2" fill="#E8E6E1"/>
+  <rect x="78" y="74" width="22" height="7" rx="2" fill="#A3472E"/>
+  <rect x="26" y="92" width="74" height="5" rx="2.5" fill="#5C626B"/>
+</svg>
