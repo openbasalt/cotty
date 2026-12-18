@@ -126,11 +126,23 @@ func TestModelOSC133Running(t *testing.T) {
 func TestModelRecoversFromPanic(t *testing.T) {
 	m := NewModel(30, 100, nil)
 	defer m.Close()
-	// Found by tools/vteval -fuzz and minimized: a scroll region whose
-	// bottom is below the screen, then scroll up, panics in x/vt v0.1.0.
-	if err := m.Write([]byte("\x1b[;99r\x1b[S")); err == nil || m.Resets() != 1 {
+	// A panic raised inside the emulator's Write, from a handler that only
+	// this test registers, so the recovery path is exercised whatever
+	// inputs the emulator version in go.mod happens to panic on. The
+	// rebuilt emulator does not carry the handler.
+	m.emu.RegisterOscHandler(9999, func([]byte) bool { panic("test panic") })
+	if err := m.Write([]byte("\x1b]9999;x\x07")); err == nil || m.Resets() != 1 {
 		t.Fatalf("panic not recovered: %v resets %d", err, m.Resets())
 	}
+	write(t, m, "\x1b]9999;x\x07after")
+	if v := m.AgentView(0); !strings.HasPrefix(v.Rows[0], "after") {
+		t.Fatalf("model unusable after reset: %q", v.Rows[0])
+	}
+	// Found by tools/vteval -fuzz and minimized: a scroll region whose
+	// bottom is below the screen, then scroll up, panicked in x/vt v0.1.0
+	// (fixed upstream by v0.1.2). Whether or not it panics, the model must
+	// stay usable, as for the other fuzz streams.
+	_ = m.Write([]byte("\x1b[;99r\x1b[S"))
 	for _, s := range fuzzStreams() {
 		_ = m.Write([]byte(s))
 	}

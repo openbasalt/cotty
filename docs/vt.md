@@ -1,8 +1,9 @@
 # Terminal emulator library: charmbracelet/x/vt
 
 Decision (WP-A, 2026-11-03): the broker's screen model uses
-`github.com/charmbracelet/x/vt` v0.1.0. `hinshun/vt10x` was the fallback
-named in the plan and is not used.
+`github.com/charmbracelet/x/vt` (v0.1.0 at the time, see go.mod for the
+current version). `hinshun/vt10x` was the fallback named in the plan and
+is not used.
 
 ## How it was compared
 
@@ -44,6 +45,9 @@ Fuzz: x/vt panicked on 8 of 3000 streams, vt10x on none. The minimal input
 is `ESC [ ; 99 r ESC [ S` (a scroll region whose bottom is below the
 screen, then scroll up): an index out of range in ultraviolet's
 `DeleteLineArea`. Any program in the session can print that.
+x/vt v0.1.2 no longer panics on it; the broker keeps recovering from
+emulator panics all the same, and its test raises one on purpose instead
+of relying on a known crashing input.
 
 ## Why x/vt anyway
 
