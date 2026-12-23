@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/charmbracelet/ultraviolet v0.0.0-20260303162955-0b88c25f3fff
-	github.com/charmbracelet/x/ansi v0.12.0
+	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/charmbracelet/x/vt v0.1.2
 	github.com/cilium/ebpf v0.22.0
 	github.com/creack/pty v1.1.24
